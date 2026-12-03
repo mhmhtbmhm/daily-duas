@@ -1,11 +1,11 @@
 {
   "index_general": 1,
-  "index_evening": 6,
+  "index_evening": 7,
   "index_morning": 8,
   "index_afternoon": 5,
   "index_afternoon ": 5,
   "index_morning ": 6,
-  "index_audio": 25,
+  "index_audio": 26,
   "qseq": {
     "surah": 2,
     "ayah": 98,
@@ -17,7 +17,7 @@
     ]
   },
   "last_run": {
-    "evening": "2026-12-02",
+    "evening": "2026-12-03",
     "afternoon": "2026-12-03",
     "morning": "2026-12-03"
   },
