@@ -483,7 +483,18 @@ def resolve_slot(raw):
 
 
 # نوع المحتوى لكل فترة (يمكن تغييره من متغيرات المستودع): dua | word | seq
-DEFAULT_MODES = {"morning": "dua", "afternoon": "word", "evening": "seq"}
+DEFAULT_MODES = {"morning": "seq", "afternoon": "seq", "evening": "seq"}
+
+# القارئ لكل فترة (لكل قارئ مؤشر مستقل في state.json؛ السديس = qseq الحالي). تُغيَّر من متغيرات المستودع
+# MORNING_RECITER / AFTERNOON_RECITER / EVENING_RECITER (أو SEQ_RECITER للمساء كما في السابق).
+DEFAULT_RECITERS = {"morning": "husary", "afternoon": "minshawi", "evening": "sudais"}
+
+
+def reciter_for(slot):
+    r = os.environ.get(f"{slot.upper()}_RECITER", "").strip().lower()
+    if not r and slot == "evening":
+        r = os.environ.get("SEQ_RECITER", "").strip().lower()
+    return r or DEFAULT_RECITERS[slot]
 
 
 def mode_for(slot):
@@ -515,8 +526,8 @@ def build_word(st, slot, duas):
 
 
 def build_seq(st, slot, duas):
-    from quran import seq
-    return seq.build(st, POSTS_DIR)
+    from quran import seq_multi
+    return seq_multi.build(st, POSTS_DIR, reciter=reciter_for(slot))
 
 
 BUILDERS = {"dua": build_dua, "word": build_word, "seq": build_seq}
