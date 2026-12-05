@@ -15,7 +15,9 @@ import time
 import requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# جذر المستودع: نفس المجلد إن كان فيه assets/ (رُفع في الجذر)، وإلا المجلد الأب (quran/)
+BASE = _HERE if os.path.isdir(os.path.join(_HERE, "assets")) else os.path.dirname(_HERE)
 FONT = os.environ.get("QURAN_FONT") or os.path.join(BASE, "assets", "NotoNaskhArabic-Bold.ttf")
 GOLD = (245, 217, 139)
 FADE = 0.35  # مدة الانتقال بين الآيات (ثانية)

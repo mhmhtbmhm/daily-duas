@@ -508,7 +508,10 @@ def build_seq(st, slot, duas):
 
 
 def build_bgseq(st, slot, duas):
-    from quran import seq_bg
+    try:
+        from quran import seq_bg          # المكان الصحيح: quran/seq_bg.py
+    except ImportError:
+        import seq_bg                     # احتياط: لو رُفع seq_bg.py في جذر المستودع بالخطأ
     return seq_bg.build(st, slot, POSTS_DIR)
 
 
