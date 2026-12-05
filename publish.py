@@ -1,17 +1,20 @@
 """
 publish.py — منسّق النشر اليومي (3 فترات) على Facebook / Instagram / YouTube.
 
-  morning   : دعاء/حديث (state: index_morning) — صوت من assets/audio بالتناوب
-  afternoon : «كلمة من القرآن» (Groq + تفسير موثّق + تلاوة)         ← احتياطيًا: دعاء الظهر
-  evening   : التلاوة المتتابعة من أول المصحف بصوت السديس (آية/فيديو) ← احتياطيًا: دعاء المساء
+  morning   : تلاوة متتابعة من أول المصحف بصوت قارئ مستقل + خلفية فيديو عشوائية (bgseq)
+  afternoon : تلاوة متتابعة من أول المصحف بصوت قارئ مستقل + خلفية فيديو عشوائية (bgseq)
+  evening   : التلاوة المتتابعة بصوت السديس (seq) — يكمل من حيث توقف
+
+كل فترة لها مؤشر مستقل في state.json:  morning/afternoon → qseq_<slot> ،  evening → qseq
+الأنواع المتاحة: dua | word | seq | bgseq  (تُغيَّر عبر MORNING_MODE ... إلخ)
 
 ضمانات الاستمرارية:
   • لا يتحرك أي مؤشر (دعاء/آية/كلمة) إلا بعد نجاح النشر على منصة واحدة على الأقل.
-  • فشل مسار المحتوى الأساسي يعني تلقائيًا الدعاء الاحتياطي، فلا تمرّ فترة بلا منشور.
+  • قرآن فقط (QURAN_ONLY=true افتراضيًا): لا دعاء احتياطي؛ فشل البناء يُعاد مرتين ثم يفشل التشغيل ويصلك الخطأ.
   • حماية من التكرار: فترة نُشرت اليوم تُتخطّى (cron-job.org + جدولة GitHub الاحتياطية لا يتعارضان).
   • كل فيديو يُفحص بـ ffprobe: لا يُنشر ما يتجاوز 59 ثانية.
   • دفع state.json يعيد المحاولة مع pull --rebase.
-تجربة محلية:  python publish.py --slot evening --dry --save-state
+تجربة محلية:  python publish.py --slot morning --dry --save-state
 """
 import glob
 import os
@@ -37,8 +40,6 @@ AUDIO_DIR = os.path.join(BASE_DIR, "assets", "audio")
 AUDIO_EXTENSIONS = ("*.mp3", "*.m4a", "*.wav", "*.ogg")
 
 # اسم الـ tag الثابت للـ Release المستعمل كمخزن مؤقت للفيديوهات.
-# نستعمل Release واحد دائم (بدل واحد جديد كل مرة) ونحذف منه الـ assets
-# القديمة تلقائيا، بدل ما ننشئ عشرات الـ Releases بمرور الوقت.
 MEDIA_RELEASE_TAG = "media-storage"
 
 # عدد الأيام التي يبقى فيها الفيديو متاحا كـ Release asset قبل حذفه تلقائيا.
@@ -53,9 +54,6 @@ FB_PAGE_TOKEN = os.environ.get("FB_PAGE_TOKEN")
 IG_USER_ID = os.environ.get("IG_USER_ID")
 GITHUB_REPOSITORY = os.environ.get("GITHUB_REPOSITORY")
 GITHUB_BRANCH = os.environ.get("GITHUB_BRANCH", "main")
-# التوكن المستعمل لنداءات GitHub REST API (رفع/حذف release assets).
-# نفس secrets.GITHUB_TOKEN الافتراضي الذي يمرره الـ workflow يكفي، بشرط أن
-# يكون عند الـ workflow صلاحية "contents: write" (موجودة أصلا في ملف الـ yml).
 GITHUB_API_TOKEN = os.environ.get("GITHUB_TOKEN")
 
 # الفترة الحالية: تُمرَّر من GitHub Actions (morning/afternoon/evening)
@@ -101,12 +99,7 @@ def pick_next_dua(duas, state, category):
 def pick_next_audio(state):
     """
     يختار الملف الصوتي التالي بالتناوب (round-robin) من مجلد assets/audio/،
-    بنفس منطق pick_next_dua بالضبط. يدعم أي عدد من الملفات (10، 50، 100،
-    200...) بلا أي تعديل كود — فقط أضف/احذف ملفات من المجلد.
-
-    الترتيب يعتمد على الترتيب الأبجدي لأسماء الملفات، لذا يُفضَّل تسميتها
-    بأرقام مرتبة (audio_001.mp3, audio_002.mp3, ...) لضمان تناوب متوقع
-    وثابت عبر التشغيلات.
+    بنفس منطق pick_next_dua بالضبط. الترتيب أبجدي حسب اسم الملف.
     """
     audio_files = []
     for pattern in AUDIO_EXTENSIONS:
@@ -163,12 +156,7 @@ def _log_response_error(prefix, resp):
 # ==================== GitHub Releases كمخزن دائم ومجاني للفيديو ====================
 
 def get_or_create_media_release():
-    """
-    يجيب الـ Release الثابت (media-storage) إن كان موجودا، أو ينشئه أول مرة.
-    هذا الـ Release ليس إصدارا برمجيا حقيقيا للمشروع — هو فقط حاوية تقنية
-    لتخزين الفيديوهات المؤقتة والحصول على رابط عمومي لها بلا أي تأثير على
-    تاريخ Git أو حجم الريبو.
-    """
+    """يجيب الـ Release الثابت (media-storage) إن كان موجودا، أو ينشئه أول مرة."""
     url = f"{GH_API_BASE}/repos/{GITHUB_REPOSITORY}/releases/tags/{MEDIA_RELEASE_TAG}"
     resp = requests.get(url, headers=_gh_headers(), timeout=15)
     if resp.status_code == 200:
@@ -215,11 +203,7 @@ def upload_video_asset(release, local_video_path):
 
 
 def cleanup_old_release_assets(release_id, retention_days=ASSET_RETENTION_DAYS):
-    """
-    يحذف الـ assets الأقدم من retention_days من الـ Release. هذا يبقي حجم
-    الـ Release صغيرا للأبد، بلا أي تأثير على تاريخ Git أو حجم الريبو نفسه
-    (الـ Release assets مخزنة بشكل منفصل تماما عن الـ git objects).
-    """
+    """يحذف الـ assets الأقدم من retention_days من الـ Release."""
     url = f"{GH_API_BASE}/repos/{GITHUB_REPOSITORY}/releases/{release_id}/assets"
     resp = requests.get(url, headers=_gh_headers(), timeout=15)
     if not resp.ok:
@@ -329,10 +313,7 @@ def post_reel_to_facebook(local_video_path, caption, retries=3, delay=8):
 
 
 def post_video_to_facebook_fallback(local_video_path, caption, retries=3, delay=8):
-    """
-    مسار احتياطي: نشر كفيديو عادي على /{page-id}/videos (وليس Reel) إذا فشل
-    /video_reels — على الأقل يخرج المحتوى بشكل ما بدل ما يفشل النشر كليا.
-    """
+    """مسار احتياطي: نشر كفيديو عادي على /{page-id}/videos إذا فشل /video_reels."""
     url = f"{GRAPH_BASE}/{FB_PAGE_ID}/videos"
     last_exception = None
     for attempt in range(1, retries + 1):
@@ -368,10 +349,7 @@ def post_to_facebook(local_video_path, caption):
 # ==================== Instagram Reels ====================
 
 def wait_for_ig_container_ready(creation_id, retries=20, delay=5):
-    """
-    Instagram يحتاج وقتا أطول لمعالجة الفيديو (مقارنة بالصورة) قبل قبول
-    media_publish. نراقب status_code حتى يصبح FINISHED.
-    """
+    """نراقب status_code حتى يصبح FINISHED."""
     status_url = f"{GRAPH_BASE}/{creation_id}"
     for attempt in range(1, retries + 1):
         resp = requests.get(status_url, params={
@@ -420,7 +398,6 @@ def post_to_instagram(video_url, caption):
         _log_response_error("Instagram /media_publish", resp2)
     resp2.raise_for_status()
     return resp2.json()
-
 
 
 STATE_PATH = os.environ.get("STATE_PATH") or STATE_PATH
@@ -482,24 +459,24 @@ def resolve_slot(raw):
     return "morning" if h < 10 else "afternoon" if h < 16 else "evening"
 
 
-# نوع المحتوى لكل فترة (يمكن تغييره من متغيرات المستودع): dua | word | seq
-DEFAULT_MODES = {"morning": "seq", "afternoon": "seq", "evening": "seq"}
+# نوع المحتوى لكل فترة (يمكن تغييره من متغيرات المستودع): dua | word | seq | bgseq
+#   seq   = السديس المتتابع (مؤشر qseq الحالي)
+#   bgseq = قارئ مستقل لكل فترة (مؤشر qseq_<slot>) + خلفية فيديو عشوائية
+DEFAULT_MODES = {"morning": "bgseq", "afternoon": "bgseq", "evening": "seq"}
+VALID_MODES = ("dua", "word", "seq", "bgseq")
 
-# القارئ لكل فترة (لكل قارئ مؤشر مستقل في state.json؛ السديس = qseq الحالي). تُغيَّر من متغيرات المستودع
-# MORNING_RECITER / AFTERNOON_RECITER / EVENING_RECITER (أو SEQ_RECITER للمساء كما في السابق).
-DEFAULT_RECITERS = {"morning": "husary", "afternoon": "minshawi", "evening": "sudais"}
 
-
-def reciter_for(slot):
-    r = os.environ.get(f"{slot.upper()}_RECITER", "").strip().lower()
-    if not r and slot == "evening":
-        r = os.environ.get("SEQ_RECITER", "").strip().lower()
-    return r or DEFAULT_RECITERS[slot]
+QURAN_ONLY = os.environ.get("QURAN_ONLY", "true").strip().lower() != "false"
 
 
 def mode_for(slot):
     m = os.environ.get(f"{slot.upper()}_MODE", "").strip().lower()
-    return m if m in ("dua", "word", "seq") else DEFAULT_MODES[slot]
+    if m not in VALID_MODES:
+        return DEFAULT_MODES[slot]
+    if QURAN_ONLY and m in ("dua", "word"):
+        print(f"⚠️  {slot.upper()}_MODE={m} متجاهَل (قرآن فقط) — نستعمل {DEFAULT_MODES[slot]}")
+        return DEFAULT_MODES[slot]
+    return m
 
 
 # ==================== بناة المنشورات ====================
@@ -526,17 +503,27 @@ def build_word(st, slot, duas):
 
 
 def build_seq(st, slot, duas):
-    from quran import seq_multi
-    return seq_multi.build(st, POSTS_DIR, reciter=reciter_for(slot))
+    from quran import seq
+    return seq.build(st, POSTS_DIR)
 
 
-BUILDERS = {"dua": build_dua, "word": build_word, "seq": build_seq}
+def build_bgseq(st, slot, duas):
+    from quran import seq_bg
+    return seq_bg.build(st, slot, POSTS_DIR)
+
+
+BUILDERS = {"dua": build_dua, "word": build_word, "seq": build_seq, "bgseq": build_bgseq}
 
 
 def build_with_fallback(state, slot, duas):
     """يجرّب نوع الفترة الأساسي، ثم دعاء الفترة احتياطًا. يرجع (post, state_جديدة). لا يعدّل state الأصلية إلا بالنجاح."""
     import copy
-    order = [mode_for(slot)] + ([] if mode_for(slot) == "dua" else ["dua"])
+    primary = mode_for(slot)
+    # قرآن فقط: لا دعاء احتياطي. بدلًا منه نعيد محاولة بناء المسار نفسه مرة ثانية.
+    if QURAN_ONLY:
+        order = [primary, primary]
+    else:
+        order = [primary] + ([] if primary == "dua" else ["dua"])
     errors = []
     for mode in order:
         st = copy.deepcopy(state)
