@@ -1,0 +1,758 @@
+"""
+seq_bg.py — تلاوة متتابعة من أول المصحف: لكل فترة قارئ ومؤشر مستقل،
+بنفس تصميم فيديو السديس (خلفية خضراء + إطار ذهبي + لوحة الآيات) أو فوق فيديو خلفية عشوائي.
+
+  الصوت: everyayah.com      النص: api.alquran.cloud
+  المؤشر في state:  qseq_<slot>  (والمساء يستعمل المؤشر القديم qseq إن شُغّل بهذا النمط)
+  القارئ: <SLOT>_RECITER  (أو <SLOT>_RECITER_FOLDER + <SLOT>_RECITER_NAME لقارئ غير مدرج)
+  الخلفية: backgrounds/*.mp4  (أو backgrounds/makki و backgrounds/madani حسب نوع السورة).
+           إن لم توجد فيديوهات تُستعمل الخلفية الخضراء الثابتة كما في فيديو السديس.
+  الآية الأطول من 56ث تُقسَّم إلى أجزاء (عند أقرب سكتة) بدل أن تُتخطّى؛ المؤشر يبقى عليها حتى آخر جزء.
+  مصدر صوت احتياطي (islamic.network) إن تعطّل everyayah. ترجمة اختيارية: TRANSLATION=fr|en
+"""
+import glob
+import math
+import os
+import random
+import re
+import subprocess
+import time
+
+import requests
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# جذر المستودع: نفس المجلد إن كان فيه assets/ (رُفع في الجذر)، وإلا المجلد الأب (quran/)
+BASE = _HERE if os.path.isdir(os.path.join(_HERE, "assets")) else os.path.dirname(_HERE)
+BG_DIR = os.path.join(BASE, "backgrounds")
+NOTO = os.path.join(BASE, "assets", "NotoNaskhArabic-Bold.ttf")
+
+W, H, FPS = 1080, 1920, 30
+MAX_AUDIO = 56.0
+FADE = 0.35
+GOLD = (226, 196, 128)
+GREEN_TOP, GREEN_BOT = (15, 66, 59), (8, 40, 38)
+BG_TINT = int(os.environ.get("BG_TINT", "170"))   # شدة الصبغة الخضراء فوق فيديو الخلفية (0-255)
+
+# مجلدات القراء في everyayah.com
+RECITERS = {
+    "sudais":   ("Abdurrahmaan_As-Sudais_192kbps", "عبد الرحمن السديس"),
+    "husary":   ("Husary_128kbps",                 "محمود خليل الحصري"),
+    "minshawi": ("Minshawy_Murattal_128kbps",      "محمد صديق المنشاوي"),
+    "alafasy":  ("Alafasy_128kbps",                "مشاري العفاسي"),
+    "shuraym":  ("Saood_ash-Shuraym_128kbps",      "سعود الشريم"),
+    "maher":    ("MaherAlMuaiqly128kbps",          "ماهر المعيقلي"),
+    "ghamadi":  ("Ghamadi_40kbps",                 "سعد الغامدي"),
+    "baset":    ("Abdul_Basit_Murattal_192kbps",   "عبد الباسط عبد الصمد"),
+    "rifai":    ("Hani_Rifai_192kbps",             "هاني الرفاعي"),
+    "hudhaify": ("Hudhaify_128kbps",               "علي الحذيفي"),
+    "basfar":   ("Abdullah_Basfar_192kbps",        "عبد الله بصفر"),
+    "ajamy":    ("ahmed_ibn_ali_al_ajamy_128kbps", "أحمد العجمي"),
+    "shatri":   ("Abu_Bakr_Ash-Shaatree_128kbps",  "أبو بكر الشاطري"),
+}
+DEFAULT_RECITER = {"morning": "husary", "afternoon": "minshawi", "evening": "sudais", "night": "maher"}
+
+# مصدر صوت احتياطي (أسماء الإصدارات في cdn.islamic.network — غير مجرّبة هنا؛ تُستعمل فقط عند فشل everyayah)
+MIRROR = {"sudais": "ar.abdurrahmaansudais", "husary": "ar.husary", "minshawi": "ar.minshawi",
+          "alafasy": "ar.alafasy", "shuraym": "ar.saoodshuraym", "maher": "ar.mahermuaiqly",
+          "baset": "ar.abdulbasitmurattal", "hudhaify": "ar.hudhaify", "ajamy": "ar.ahmedajamy",
+          "shatri": "ar.shaatree", "rifai": "ar.hanirifai"}
+TRANS_EDITIONS = {"fr": "fr.hamidullah", "en": "en.sahih"}
+
+
+def _global_ayah(s, a):
+    try:
+        from status import AYAH_COUNTS
+    except Exception:  # noqa: BLE001
+        return None
+    return sum(AYAH_COUNTS[:s - 1]) + a
+
+
+def _mirror_url(rkey, s, a):
+    ed, g = MIRROR.get(rkey), _global_ayah(s, a)
+    return f"https://cdn.islamic.network/quran/audio/128/{ed}/{g}.mp3" if (ed and g) else None
+
+
+# ---------------------------------------------------------------- خطوط
+def _find_quran_font():
+    """خط نص الآيات: QURAN_FONT ثم أي خط مصحفي داخل quran/ أو assets/ ثم Noto."""
+    env = os.environ.get("QURAN_FONT")
+    if env and os.path.isfile(env):
+        return env
+    files = []
+    for d in (os.path.join(BASE, "quran"), os.path.join(BASE, "assets")):
+        for ext in ("ttf", "otf"):
+            files += glob.glob(os.path.join(d, "**", f"*.{ext}"), recursive=True)
+    for kw in ("uthmanic", "hafs", "qpc", "kfgq", "mushaf", "quran", "amiri"):
+        for f in sorted(files):
+            if kw in os.path.basename(f).lower():
+                return f
+    return NOTO
+
+
+def _fonts():
+    return _find_quran_font(), (os.environ.get("HEAD_FONT") or NOTO)
+
+
+# ---------------------------------------------------------------- أدوات
+_DIAC = re.compile("[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
+BASMALA = "بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ"
+
+
+def _ar(n):
+    return str(n).translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
+
+
+def _plain_surah(name):
+    t = _DIAC.sub("", name).replace("ٱ", "ا").strip()
+    return t[5:].strip() if t.startswith("سورة") else t
+
+
+def _dur(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                          "-of", "default=noprint_wrappers=1:nokey=1", path],
+                         capture_output=True, text=True, check=True).stdout
+    return float(out.strip())
+
+
+def _get(url, timeout, tries=4):
+    last = None
+    for i in range(1, tries + 1):
+        try:
+            r = requests.get(url, timeout=timeout)
+            if r.status_code == 404:                       # لا فائدة من إعادة المحاولة
+                raise FileNotFoundError(f"404: {url}")
+            r.raise_for_status()
+            return r
+        except FileNotFoundError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            last = e
+            print(f"   ↻ فشل ({i}/{tries}): {str(e)[:120]}")
+            time.sleep(3 * i)
+    raise last
+
+
+def _surah(n):
+    d = _get(f"https://api.alquran.cloud/v1/surah/{n}/quran-uthmani", 30).json()["data"]
+    return d["name"], [a["text"] for a in d["ayahs"]], d.get("revelationType", "")
+
+
+def _download(folder, s, a, tmp, mirror=None):
+    p = os.path.join(tmp, f"{s:03d}{a:03d}.mp3")
+    if os.path.exists(p):
+        return p
+    try:
+        r = _get(f"https://everyayah.com/data/{folder}/{s:03d}{a:03d}.mp3", 60)
+    except Exception as e:  # noqa: BLE001
+        if not mirror:
+            if isinstance(e, FileNotFoundError):
+                raise RuntimeError(f"مجلد القارئ '{folder}' غير صحيح على everyayah.com ({e})") from e
+            raise
+        print(f"⚠️  everyayah فشل ({str(e)[:80]}) — المصدر الاحتياطي")
+        r = _get(mirror, 60)
+    with open(p, "wb") as f:
+        f.write(r.content)
+    return p
+
+
+def _translation(surah):
+    """ترجمة السورة (اختيارية، لا تُفشل البناء). يرجع قاموس {رقم الآية: النص} أو None."""
+    code = os.environ.get("TRANSLATION", "").strip().lower()
+    if code not in TRANS_EDITIONS:
+        return None
+    try:
+        d = _get(f"https://api.alquran.cloud/v1/surah/{surah}/{TRANS_EDITIONS[code]}", 30).json()["data"]
+        return {a["numberInSurah"]: a["text"].strip() for a in d["ayahs"]}
+    except Exception as e:  # noqa: BLE001
+        print("⚠️  الترجمة غير متاحة:", str(e)[:100])
+        return None
+
+
+def _latin_font():
+    cands = [os.environ.get("TRANS_FONT", ""),
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+             "/usr/share/fonts/truetype/freefont/FreeSans.ttf"]
+    return next((c for c in cands if c and os.path.isfile(c)), None)
+
+
+# ---- تقسيم الآية الطويلة
+def _silence_mids(path):
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", path, "-af", "silencedetect=noise=-35dB:d=0.25",
+                        "-f", "null", "-"], capture_output=True, text=True)
+    st = [float(x) for x in re.findall(r"silence_start: ([0-9.]+)", r.stderr)]
+    en = [float(x) for x in re.findall(r"silence_end: ([0-9.]+)", r.stderr)]
+    return [(x + y) / 2 for x, y in zip(st, en)]
+
+
+def _split_points(path, dur):
+    """يقسم الصوت إلى أجزاء ≤ MAX_AUDIO بقصّ عند أقرب سكتة لنقاط التقسيم المتساوية."""
+    n = max(2, math.ceil(dur / (MAX_AUDIO - 10)))
+    mids = _silence_mids(path)
+    cuts = []
+    for k in range(1, n):
+        t = dur * k / n
+        prev = cuts[-1] if cuts else 0
+        near = [m for m in mids if abs(m - t) <= 5 and m > prev + 8]
+        cuts.append(min(near, key=lambda m: abs(m - t)) if near else t)
+    pts = [0.0] + cuts + [dur]
+    parts = list(zip(pts[:-1], pts[1:]))
+    if any(e - s_ > MAX_AUDIO for s_, e in parts):
+        parts = [(dur * k / n, dur * (k + 1) / n) for k in range(n)]
+    return parts
+
+
+def _clean_ayah(text, surah, ayah):
+    """بعض النسخ تُلصق البسملة بأول آية من كل سورة (عدا الفاتحة)، والصوت لا يحتويها."""
+    if ayah == 1 and surah not in (1, 9):
+        words = text.split(" ")
+        if len(words) > 4 and _DIAC.sub("", words[0]).replace("ٱ", "ا") == "بسم":
+            return " ".join(words[4:])
+    return text
+
+
+def _wrap(draw, text, font, max_w, direction="rtl"):
+    lines, cur = [], ""
+    for w in text.split(" "):
+        t = (cur + " " + w).strip()
+        b = draw.textbbox((0, 0), t, font=font, direction=direction)
+        if b[2] - b[0] <= max_w:
+            cur = t
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+# ---------------------------------------------------------------- الرسم
+# المنطقة الآمنة لواجهة Shorts: عمود الأيقونات يمينًا (x>~950) والعنوان/الصوت في الأسفل (y>~1650)
+PANEL = (96, 506, W - 96, 1446)          # لوحة الآيات
+TEXT_PAD_X, TEXT_PAD_Y = 56, 50
+PAGE_SIZE = 78                            # حجم الخط المرجعي للتقسيم إلى صفحات
+
+
+def _gradient(alpha):
+    top = Image.new("RGB", (W, H), GREEN_TOP)
+    bot = Image.new("RGB", (W, H), GREEN_BOT)
+    g = Image.composite(bot, top, Image.linear_gradient("L").resize((W, H))).convert("RGBA")
+    g.putalpha(alpha)
+    return g
+
+
+def _star(d, cx, cy, r, fill=None, outline=None, width=2, inner=0.62):
+    """نجمة ثمانية الرؤوس (خاتم سليماني) — زخرفة إسلامية كلاسيكية."""
+    pts = []
+    for k in range(16):
+        ang = math.pi * k / 8 - math.pi / 2
+        rad = r if k % 2 == 0 else r * inner
+        pts.append((cx + rad * math.cos(ang), cy + rad * math.sin(ang)))
+    if fill:
+        d.polygon(pts, fill=fill)
+    if outline:
+        d.line(pts + [pts[0]], fill=outline, width=width, joint="curve")
+
+
+def _diamond(d, cx, cy, r, fill):
+    d.polygon([(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)], fill=fill)
+
+
+def _glow_text(img, text, font, y, color, blur=16, strength=0.8, shadow=True):
+    """نص ذهبي بتوهج ناعم وظل خفيف، متمركز أفقيًا."""
+    tmp = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    b = tmp.textbbox((0, 0), text, font=font, direction="rtl")
+    x = (W - (b[2] - b[0])) / 2
+    if shadow:
+        sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(sh).text((x, y + 5), text, font=font, fill=(0, 0, 0, 170), direction="rtl")
+        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(6)))
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).text((x, y), text, font=font, fill=color + (int(255 * strength),), direction="rtl")
+    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(blur)))
+    ImageDraw.Draw(img).text((x, y), text, font=font, fill=color + (255,), direction="rtl")
+    return b[2] - b[0]
+
+
+def _corner(d, cx, cy, quad):
+    """زخرفة ركن الإطار: أقواس متحدة المركز ونجمة صغيرة. quad: 0=أعلى-يسار 1=أعلى-يمين 2=أسفل-يمين 3=أسفل-يسار."""
+    start = (0, 90, 180, 270)[quad]
+    sx, sy = ((1, 1), (-1, 1), (-1, -1), (1, -1))[quad]
+    for r, w, al in ((92, 3, 235), (68, 2, 170), (44, 2, 120)):
+        d.arc([cx - r, cy - r, cx + r, cy + r], start, start + 90, fill=GOLD + (al,), width=w)
+    _star(d, cx + sx * 30, cy + sy * 30, 11, fill=GOLD + (230,))
+
+
+def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
+    """ثلاث طبقات: tint (الخلفية/الصبغة) + pattern (النقش المتحرك ببطء) + deco (الإطار والعناوين واللوحة والتذييل)."""
+    quran_font, head_font = _fonts()
+    dark = (6, 40, 34)
+
+    # --- 1) الخلفية: تدرّج أخضر + توهج خلف الرأس + تعتيم الأطراف
+    tint = _gradient(255 if opaque else BG_TINT)
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).ellipse([W / 2 - 520, 120, W / 2 + 520, 620], fill=(60, 150, 125, 95 if opaque else 70))
+    tint.alpha_composite(glow.filter(ImageFilter.GaussianBlur(120)))
+    vig_mask = Image.radial_gradient("L").resize((W, H)).point(lambda v: max(0, int((v - 110) * 0.95)))
+    vig = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    vig.putalpha(vig_mask)
+    tint.alpha_composite(vig)
+    tint_p = os.path.join(tmp, "tint.png")
+    tint.save(tint_p)
+
+    # --- 2) النقش: نجوم ثمانية في شبكة (أكبر من الإطار ليتحرك ببطء دون كشف الحواف)
+    PW, PH = W + 160, H + 160
+    pat = Image.new("RGBA", (PW, PH), (0, 0, 0, 0))
+    pd = ImageDraw.Draw(pat)
+    cell = 150
+    for j in range(-1, PH // cell + 2):
+        for i in range(-1, PW // cell + 2):
+            _star(pd, i * cell, j * cell, 50, outline=(255, 255, 255, 16), width=2)
+            _star(pd, i * cell + cell / 2, j * cell + cell / 2, 22, outline=(255, 255, 255, 12), width=2)
+    pat_p = os.path.join(tmp, "pattern.png")
+    pat.save(pat_p)
+
+    # --- 3) الزخارف والنصوص
+    deco = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(deco)
+    d.rounded_rectangle([20, 20, W - 20, H - 20], radius=44, outline=GOLD + (235,), width=3)
+    d.rounded_rectangle([38, 38, W - 38, H - 38], radius=34, outline=GOLD + (140,), width=2)
+    for quad, (cx, cy) in enumerate(((46, 46), (W - 46, 46), (W - 46, H - 46), (46, H - 46))):
+        _corner(d, cx, cy, quad)
+    _star(d, W / 2, H - 38, 16, fill=dark + (255,), outline=GOLD + (230,), width=2)     # نجمة منتصف الحد السفلي
+
+    def center(t, font, y, fill=GOLD):
+        b = d.textbbox((0, 0), t, font=font, direction="rtl")
+        d.text(((W - (b[2] - b[0])) / 2, y), t, font=font, fill=fill, direction="rtl")
+        return b[2] - b[0]
+
+    # «القرآن الكريم» بين خطين بنقطة ومعين
+    tw = center("القرآن الكريم", ImageFont.truetype(head_font, 64), 160)
+    ly = 224
+    for sgn in (-1, 1):
+        x0 = W / 2 + sgn * (tw / 2 + 36)
+        x1 = x0 + sgn * 220
+        d.line([(x0, ly), (x1, ly)], fill=GOLD + (230,), width=3)
+        _diamond(d, x1 + sgn * 14, ly, 8, GOLD + (255,))
+        d.ellipse([x1 + sgn * 36 - 4, ly - 4, x1 + sgn * 36 + 4, ly + 4], fill=GOLD + (200,))
+    # اسم السورة: توهج + ظل
+    _glow_text(deco, f"سورة {surah_plain}", ImageFont.truetype(head_font, 124), 272, GOLD)
+    d = ImageDraw.Draw(deco)
+
+    # فاصل زخرفي تحت اسم السورة
+    fy = 452
+    for sgn in (-1, 1):
+        d.line([(W / 2 + sgn * 38, fy), (W / 2 + sgn * 330, fy)], fill=GOLD + (200,), width=2)
+        d.ellipse([W / 2 + sgn * 345 - 5, fy - 5, W / 2 + sgn * 345 + 5, fy + 5], fill=GOLD + (230,))
+        d.ellipse([W / 2 + sgn * 100 - 4, fy - 12, W / 2 + sgn * 100 + 4, fy - 4], fill=GOLD + (160,))
+    _star(d, W / 2, fy, 22, fill=dark + (255,), outline=GOLD + (255,), width=3)
+    _star(d, W / 2, fy, 8, fill=GOLD + (255,))
+
+    # لوحة الآيات: ظل ناعم + تعبئة + حد مزدوج + نجوم الأركان
+    sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([PANEL[0], PANEL[1] + 14, PANEL[2], PANEL[3] + 14], radius=56, fill=(0, 0, 0, 150))
+    deco.alpha_composite(sh.filter(ImageFilter.GaussianBlur(24)))
+    d = ImageDraw.Draw(deco)
+    d.rounded_rectangle(PANEL, radius=56, fill=dark + (120 if not opaque else 80,), outline=GOLD + (220,), width=3)
+    d.rounded_rectangle([PANEL[0] + 12, PANEL[1] + 12, PANEL[2] - 12, PANEL[3] - 12], radius=44,
+                        outline=GOLD + (80,), width=1)
+    for cx, cy in ((PANEL[0], PANEL[1]), (PANEL[2], PANEL[1]), (PANEL[0], PANEL[3]), (PANEL[2], PANEL[3])):
+        _star(d, cx, cy, 15, fill=dark + (255,), outline=GOLD + (240,), width=2)
+
+    # التذييل: نطاق الآيات داخل كبسولة + اسم القارئ بين زخرفتين
+    rf = ImageFont.truetype(head_font, 54)
+    rw = d.textbbox((0, 0), rng, font=rf, direction="rtl")
+    rw = rw[2] - rw[0]
+    d.rounded_rectangle([W / 2 - rw / 2 - 64, 1486, W / 2 + rw / 2 + 64, 1580], radius=47,
+                        fill=dark + (150,), outline=GOLD + (210,), width=2)
+    center(rng, rf, 1497)
+    nf = ImageFont.truetype(head_font, 42)
+    nw = center(f"تلاوة {reciter_name}", nf, 1610, fill=(238, 238, 232))
+    for sgn in (-1, 1):
+        x0 = W / 2 + sgn * (nw / 2 + 28)
+        d.line([(x0, 1636), (x0 + sgn * 90, 1636)], fill=GOLD + (170,), width=2)
+        _diamond(d, x0 + sgn * 104, 1636, 6, GOLD + (230,))
+    deco_p = os.path.join(tmp, "deco.png")
+    deco.save(deco_p)
+    return tint_p, pat_p, deco_p
+
+
+def _norm(t):
+    return " ".join(w for w in t.split(" ") if w)
+
+
+def _body(items):
+    """items = [(رقم الآية، النص، هل نضع علامة نهاية الآية)]"""
+    return " ".join(f"{_norm(t)} ﴿{_ar(n)}﴾" if mk else _norm(t) for n, t, mk in items)
+
+
+def _areas(has_trans):
+    """ارتفاع منطقة الآيات ومنطقة الترجمة داخل اللوحة."""
+    height = (PANEL[3] - PANEL[1]) - 2 * TEXT_PAD_Y
+    return (int(height * 0.70), height - int(height * 0.70)) if has_trans else (height, 0)
+
+
+def _layout(d, items, basmala, has_trans):
+    """تخطيط الصفحة: يرجع (font, lines, lh, y_أول_سطر، ar_h). نفسه يُستعمل للرسم ولمواضع الكلمات."""
+    quran_font, _ = _fonts()
+    body = _body(items)
+    width = (PANEL[2] - PANEL[0]) - 2 * TEXT_PAD_X
+    ar_h, _tr = _areas(has_trans)
+    size = 84
+    while True:
+        font = ImageFont.truetype(quran_font, size)
+        lines = _wrap(d, body, font, width)
+        lh = int(size * 1.78)
+        total = lh * (len(lines) + (1 if basmala else 0))
+        if total <= ar_h or size <= 36:
+            break
+        size -= 2
+    y = PANEL[1] + TEXT_PAD_Y + (ar_h - total) / 2
+    return font, lines, lh, y, ar_h
+
+
+def _render_page(items, basmala, out, trans=None):
+    """صفحة نص واحدة (شفافة) فوق اللوحة. trans = نص الترجمة أو None."""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    font, lines, lh, y, ar_h = _layout(d, items, basmala, bool(trans))
+    width = (PANEL[2] - PANEL[0]) - 2 * TEXT_PAD_X
+    _, tr_h = _areas(bool(trans))
+    top = PANEL[1] + TEXT_PAD_Y
+
+    def center(t, f, yy, fill, direction="rtl", stroke=1):
+        b = d.textbbox((0, 0), t, font=f, direction=direction)
+        d.text(((W - (b[2] - b[0])) / 2, yy), t, font=f, fill=fill, direction=direction,
+               stroke_width=stroke, stroke_fill=(0, 25, 20))
+
+    if basmala:
+        center(BASMALA, font, y, GOLD)
+        y += lh
+    for ln in lines:
+        center(ln, font, y, (255, 255, 255))
+        y += lh
+
+    if trans:                                            # الترجمة: خط لاتيني أصغر تحت فاصل ذهبي
+        lf_path = _latin_font()
+        if lf_path:
+            sep_y = top + ar_h + 4
+            d.line([(PANEL[0] + 120, sep_y), (PANEL[2] - 120, sep_y)], fill=GOLD + (110,), width=2)
+            tsize, tl = 32, []
+            while True:
+                tf = ImageFont.truetype(lf_path, tsize)
+                tl = _wrap(d, trans, tf, width, direction="ltr")
+                tlh = int(tsize * 1.35)
+                if tlh * len(tl) <= tr_h - 14 or tsize <= 20:
+                    break
+                tsize -= 1
+            maxl = max(1, (tr_h - 14) // tlh)
+            if len(tl) > maxl:
+                tl = tl[:maxl]
+                tl[-1] = tl[-1].rstrip(" ,.;") + "…"
+            ty = sep_y + 12
+            for ln in tl:
+                center(ln, tf, ty, (225, 235, 230), direction="ltr", stroke=0)
+                ty += tlh
+    img.save(out)
+
+
+def _word_boxes(items, basmala, has_trans):
+    """مواضع كل كلمة في الصفحة (لإبراز الكلمة الجارية). يرجع قائمة قواميس: ayah, word, marker, x0, x1, y, size."""
+    d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    font, lines, lh, y, _ = _layout(d, items, basmala, has_trans)
+    if basmala:
+        y += lh
+    tokens = []
+    for n, t, mk in items:
+        tokens += [(n, w, False) for w in _norm(t).split(" ")]
+        if mk:
+            tokens.append((n, f"﴿{_ar(n)}﴾", True))
+
+    def wid(txt):
+        if not txt:
+            return 0
+        b = d.textbbox((0, 0), txt, font=font, direction="rtl")
+        return b[2] - b[0]
+
+    boxes, ti = [], 0
+    for ln in lines:
+        toks = ln.split(" ")
+        lw = wid(ln)
+        right = (W - lw) / 2 + lw
+        for k, _w in enumerate(toks):
+            n, word, is_m = tokens[ti]
+            ti += 1
+            boxes.append({"ayah": n, "word": word, "marker": is_m, "y": y, "size": font.size,
+                          "x0": right - wid(" ".join(toks[:k + 1])), "x1": right - wid(" ".join(toks[:k]))})
+        y += lh
+    return boxes
+
+
+def _word_times(boxes, starts, durs, offset=0.0):
+    """يوزّع زمن كل آية على كلماتها بالتناسب مع عدد حروفها (تقدير تقريبي، لا توقيت حقيقي)."""
+    by = {}
+    for i, bx in enumerate(boxes):
+        if not bx["marker"]:
+            by.setdefault(bx["ayah"], []).append(i)
+    for n, idx in by.items():
+        w = [len(_DIAC.sub("", boxes[i]["word"])) + 1 for i in idx]
+        tot, t = sum(w), starts[n]
+        for i, wi in zip(idx, w):
+            dd = durs[n] * wi / tot
+            boxes[i]["t0"], boxes[i]["t1"] = max(t + offset, 0.0), max(t + dd + offset, 0.0)
+            t += dd
+    return boxes
+
+
+def _highlight_chain(boxes):
+    """سلسلة drawbox لخلفية ذهبية شفافة خلف الكلمة الجارية."""
+    parts = []
+    for bx in boxes:
+        if bx["marker"] or "t0" not in bx:
+            continue
+        x, y = int(bx["x0"] - 8), int(bx["y"] + bx["size"] * 0.12)
+        w, h = int(bx["x1"] - bx["x0"] + 16), int(bx["size"] * 1.15)
+        parts.append(f"drawbox=x={x}:y={y}:w={w}:h={h}:color=0xE2C480@0.34:t=fill:"
+                     f"enable='between(t,{bx['t0']:.2f},{bx['t1']:.2f})'")
+    return ",".join(parts)
+
+
+def _paginate(items, basmala_first, has_trans=False):
+    """يقسّم الآيات إلى صفحات بحجم خط مريح بدل تصغيره حتى الاختفاء."""
+    probe = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    quran_font, _ = _fonts()
+    font = ImageFont.truetype(quran_font, PAGE_SIZE)
+    width = (PANEL[2] - PANEL[0]) - 2 * TEXT_PAD_X
+    ar_h, _ = _areas(has_trans)
+    max_lines = max(1, int(ar_h // int(PAGE_SIZE * 1.78)))
+    pages, cur = [], []
+    for it in items:
+        trial = cur + [it]
+        limit = max_lines - (1 if (basmala_first and not pages) else 0)
+        if len(_wrap(probe, _body(trial), font, width)) <= limit:
+            cur = trial
+        else:
+            if cur:
+                pages.append(cur)
+            cur = [it]
+    if cur:
+        pages.append(cur)
+    return pages
+
+
+def _advance(cur, nxt_ayah, count):
+    s, cycle = cur["surah"], cur["cycle"]
+    if nxt_ayah > count:
+        s, nxt_ayah = s + 1, 1
+        if s > 114:
+            s, cycle = 1, cycle + 1
+    return s, nxt_ayah, cycle
+
+
+def _pick_background(rev):
+    pool = []
+    sub = {"Meccan": "makki", "Medinan": "madani"}.get(rev, "")
+    if sub:
+        pool = glob.glob(os.path.join(BG_DIR, sub, "*.mp4"))
+    if not pool:
+        pool = glob.glob(os.path.join(BG_DIR, "*.mp4"))
+    if not pool:
+        pool = glob.glob(os.path.join(BG_DIR, "**", "*.mp4"), recursive=True)
+    return random.choice(sorted(pool)) if pool else None
+
+
+# ---------------------------------------------------------------- البناء
+def _ffmpeg_cut(src, s_, e_, dst):
+    subprocess.run(["ffmpeg", "-y", "-ss", f"{s_:.3f}", "-to", f"{e_:.3f}", "-i", src,
+                    "-c:a", "aac", "-b:a", "160k", dst], check=True, capture_output=True)
+
+
+def build(st, slot, posts_dir):
+    from quran.post import Post
+    key = "qseq" if slot == "evening" else f"qseq_{slot}"
+    cur = st.setdefault(key, {"surah": 1, "ayah": 1, "cycle": 1, "done": 0,
+                              "skipped": 0, "skipped_list": []})
+    up = slot.upper()
+    custom = os.environ.get(f"{up}_RECITER_FOLDER", "").strip()
+    rkey = os.environ.get(f"{up}_RECITER", "").strip().lower() or DEFAULT_RECITER.get(slot, "husary")
+    if custom:
+        folder, rname, rkey = custom, os.environ.get(f"{up}_RECITER_NAME", "").strip() or custom, ""
+    else:
+        if rkey not in RECITERS:
+            raise ValueError(f"قارئ غير معروف: {rkey} (المتاح: {', '.join(RECITERS)})")
+        folder, rname = RECITERS[rkey]
+    print(f"📖 {slot}: القارئ {rname} — المؤشر {cur['surah']}:{cur['ayah']}"
+          f"{' (جزء ' + str(cur.get('part', 0) + 1) + ')' if cur.get('part') else ''}"
+          f" — الخط: {os.path.basename(_fonts()[0])}")
+
+    os.makedirs(posts_dir, exist_ok=True)
+    tmp = os.path.join(posts_dir, f"_tmp_{slot}")
+    os.makedirs(tmp, exist_ok=True)
+
+    sn = cur["surah"]
+    sname, texts, rev = _surah(sn)
+    splain = _plain_surah(sname)
+    count = len(texts)
+    group, total, a, long_part = [], 0.0, cur["ayah"], None
+
+    while a <= count:
+        mp3 = _download(folder, sn, a, tmp, _mirror_url(rkey, sn, a))
+        dur = _dur(mp3)
+        if total + dur > MAX_AUDIO:
+            if not group:                      # آية وحدها أطول من الحد: تُقسَّم إلى أجزاء
+                long_part = (a, mp3, dur)
+            break
+        group.append((a, mp3, dur))
+        total += dur
+        a += 1
+
+    part = nparts = None
+    if long_part:
+        a0, mp3, dur = long_part
+        bounds = _split_points(mp3, dur)
+        nparts = len(bounds)
+        part = min(cur.get("part", 0), nparts - 1)
+        s_, e_ = bounds[part]
+        cut = os.path.join(tmp, f"{sn:03d}{a0:03d}_p{part}.m4a")
+        _ffmpeg_cut(mp3, s_, e_, cut)
+        words = _clean_ayah(texts[a0 - 1], sn, a0).split(" ")
+        i0 = 0 if part == 0 else round(len(words) * s_ / dur)
+        i1 = len(words) if part == nparts - 1 else round(len(words) * e_ / dur)
+        group = [(a0, cut, e_ - s_)]
+        items = [(a0, " ".join(words[i0:i1]), part == nparts - 1)]
+        print(f"✂️  آية طويلة {sn}:{a0} ({dur:.0f}ث) — الجزء {part + 1}/{nparts}")
+    else:
+        items = [(no, _clean_ayah(texts[no - 1], sn, no), True) for no, _, _ in group]
+
+    first, last = group[0][0], group[-1][0]
+
+    # صوت واحد بمستوى موحّد
+    lst = os.path.join(tmp, "list.txt")
+    with open(lst, "w") as f:
+        for _, p, _ in group:
+            f.write(f"file '{os.path.abspath(p)}'\n")
+    audio = os.path.join(tmp, "audio.m4a")
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst,
+                    "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100",
+                    "-c:a", "aac", "-b:a", "160k", audio], check=True, capture_output=True)
+    adur = _dur(audio)
+
+    # الطبقة الثابتة + صفحات النص
+    bg = _pick_background(rev)
+    if long_part:
+        rng = f"الآية {_ar(first)} — الجزء {_ar(part + 1)} من {_ar(nparts)}"
+    elif first == last:
+        rng = f"الآية {_ar(first)}"
+    else:
+        rng = f"الآيات {_ar(first)} – {_ar(last)}"
+    tint_png, pat_png, deco_png = _render_layers(splain, rname, rng, opaque=(bg is None), tmp=tmp)
+
+    tr = None if long_part else _translation(sn)
+    if tr and not _latin_font():
+        print("⚠️  لا يوجد خط لاتيني للترجمة — تُتجاهل (ثبّت fonts-dejavu-core أو حدّد TRANS_FONT)")
+        tr = None
+    starts, t = {}, 0.0
+    for no, _, dur in group:
+        starts[no] = t
+        t += dur
+    basmala_first = (first == 1 and sn not in (1, 9) and not (long_part and part > 0))
+    pages = _paginate(items, basmala_first, bool(tr))
+    segs, hl = [], []
+    highlight = os.environ.get("HIGHLIGHT", "").strip().lower() == "words"
+    hl_off = float(os.environ.get("HIGHLIGHT_OFFSET", "0") or 0)
+    durs = {no: dur for no, _, dur in group}
+    for i, pg in enumerate(pages):
+        p = os.path.join(tmp, f"page{i}.png")
+        ptrans = None
+        if tr:
+            nums = [n for n, _, _ in pg]
+            ptrans = tr.get(nums[0], "") if len(nums) == 1 else " ".join(f"({n}) {tr.get(n, '')}" for n in nums)
+        _render_page(pg, basmala_first and i == 0, p, ptrans)
+        s_ = 0.0 if i == 0 else starts[pg[0][0]]
+        segs.append([p, s_, None])
+        hl.append(_highlight_chain(_word_times(_word_boxes(pg, basmala_first and i == 0, bool(ptrans)),
+                                               starts, durs, hl_off)) if highlight else "")
+    for i in range(len(segs)):
+        segs[i][2] = segs[i + 1][1] if i + 1 < len(segs) else adur + 1
+
+    # فيديو الخلفية العشوائي (أو خلفية خضراء ثابتة كما في فيديو السديس)
+    if bg:
+        bdur = _dur(bg)
+        need = adur + 0.5
+        start = random.uniform(0, bdur - need) if bdur > need + 1 else 0
+        print(f"🎞️  الخلفية: {os.path.relpath(bg, BASE)} من {start:.1f}ث")
+        bg_in = ["-ss", f"{start:.2f}", "-stream_loop", "-1", "-i", bg]
+    else:
+        print(f"ℹ️  لا فيديوهات في {BG_DIR} — الخلفية الخضراء الثابتة")
+        bg_in = ["-f", "lavfi", "-i", f"color=c=black:s={W}x{H}:r={FPS}"]
+
+    out = os.path.join(posts_dir, f"seq_{slot}_{sn}_{first}_{os.urandom(3).hex()}.mp4")
+    # الطبقات الثابتة: إطار واحد يُخزَّن ويُكرَّر في الذاكرة (أسرع كثيرًا من -loop 1 الذي يفكّ PNG في كل إطار)
+    layer = f"format=yuva420p,loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB)"
+    cmd = ["ffmpeg", "-y", *bg_in, "-i", audio, "-i", tint_png, "-i", pat_png, "-i", deco_png]
+    for p, s_, e_ in segs:
+        cmd += ["-i", p]
+    fc = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+          f"fps={FPS},eq=brightness=-0.08:saturation=1.05,format=yuv420p[v0];"
+          f"[2:v]{layer}[L2];[3:v]{layer}[L3];[4:v]{layer}[L4];"
+          f"[v0][L2]overlay=0:0:format=yuv420[t0];"
+          f"[t0][L3]overlay=x='-80+40*sin(t*0.4)':y='-80+40*cos(t*0.3)':format=yuv420[p0];"
+          f"[p0][L4]overlay=0:0:format=yuv420[b0];")
+    src = "b0"
+    hl_all = ",".join(h for h in hl if h)
+    if hl_all:                                      # إبراز الكلمة يُرسم تحت النص
+        fc += f"[b0]{hl_all}[hb];"
+        src = "hb"
+    parts = []
+    for i, (_, s_, e_) in enumerate(segs):          # صفحات النص متصلة زمنيًا: نضمّها في مسار واحد ثم نركّبها مرة واحدة
+        seg = e_ - s_
+        fc += (f"[{i+5}:v]{layer},trim=duration={seg:.3f},"
+               f"fade=t=in:st=0:d={FADE}:alpha=1,"
+               f"fade=t=out:st={max(seg - FADE, 0):.2f}:d={FADE}:alpha=1,setpts=PTS-STARTPTS[o{i}];")
+        parts.append(f"[o{i}]")
+    fc += "".join(parts) + f"concat=n={len(segs)}:v=1:a=0[txt];"
+    fc += f"[{src}][txt]overlay=0:0:format=yuv420[b{len(segs)}];"
+    fc += (f"[b{len(segs)}]fade=t=in:st=0:d=0.5,fade=t=out:st={max(adur - 0.6, 0):.2f}:d=0.6,format=yuv420p[vout];"
+           f"[1:a]afade=t=in:d=0.25,afade=t=out:st={max(adur - 0.6, 0):.2f}:d=0.6[aout]")
+    cmd += ["-filter_complex", fc, "-map", "[vout]", "-map", "[aout]", "-t", f"{adur:.2f}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg فشل: " + r.stderr[-600:])
+
+    try:                                            # صورة مصغّرة: إطار من الفيديو نفسه (يُرفع إن أمكن)
+        subprocess.run(["ffmpeg", "-y", "-ss", f"{min(2.0, adur / 2):.2f}", "-i", out, "-frames:v", "1",
+                        "-q:v", "3", out[:-4] + ".jpg", "-loglevel", "error"], check=True)
+    except Exception as e:  # noqa: BLE001
+        print("⚠️  الصورة المصغّرة:", str(e)[:100])
+
+    # تحديث المؤشر (لا يُحفظ إلا بعد نجاح النشر في publish.py)
+    cycle_now = cur["cycle"]
+    cur["done"] += 1
+    if long_part and part + 1 < nparts:
+        cur["part"] = part + 1                       # نبقى على نفس الآية للجزء التالي
+    else:
+        cur.pop("part", None)
+        cur["surah"], cur["ayah"], cur["cycle"] = _advance(cur, last + 1, count)
+        if long_part:
+            cur["split"] = cur.get("split", 0) + 1
+    for fn in glob.glob(os.path.join(tmp, "*")):
+        os.remove(fn)
+    os.rmdir(tmp)
+
+    # العنوان والوصف بصيغة فيديو السديس: «البقرة — الآيات ٩٨–١٠٠ | تلاوة عبد الرحمن السديس»
+    plain = _body(items)
+    rtag = "#" + rname.replace(" ", "_")
+    where = (f"الآية {_ar(first)} (الجزء {_ar(part + 1)}/{_ar(nparts)})" if long_part
+             else f"الآية {_ar(first)}" if first == last else f"الآيات {_ar(first)}–{_ar(last)}")
+    ep = f"الحلقة {_ar(cur['done'])} — ختمة {_ar(cycle_now)}"
+    title = f"{splain} — {where} | تلاوة {rname}"
+    desc = (f"{splain} — {where}\nتلاوة {rname}\n{ep}\n\n{plain[:3000]}\n\n"
+            f"#shorts #قرآن #تلاوة #القرآن_الكريم #{splain.replace(' ', '_')} {rtag}")
+    caption = (f"{splain} — {where}\nتلاوة {rname}\n{ep}\n\n"
+               f"#قرآن #تلاوة #القرآن_الكريم #{splain.replace(' ', '_')} {rtag}")
+    return Post(out, title, desc, caption, ["قرآن", "تلاوة", "shorts", splain, rname],
+                f"seqbg {slot} {sn}:{first}{'p' + str(part + 1) if long_part else '-' + str(last)}")
