@@ -531,7 +531,9 @@ def resolve_slot(raw):
 # نوع المحتوى لكل فترة (يمكن تغييره من متغيرات المستودع): dua | word | seq | bgseq
 #   seq   = السديس المتتابع (مؤشر qseq الحالي)
 #   bgseq = قارئ مستقل لكل فترة (مؤشر qseq_<slot>) + خلفية فيديو عشوائية
-DEFAULT_MODES = {"morning": "bgseq", "afternoon": "bgseq", "evening": "seq", "night": "bgseq"}
+# الافتراضي: كل الفترات الأربع بصوت السديس عبر محرّك seq القديم المجرَّب، وتتابع من مؤشر واحد مشترك (qseq).
+# للتصميم الجديد + فيديو الخلفية بنفس صوت السديس ونفس المؤشر: اضبط <SLOT>_MODE=bgseq
+DEFAULT_MODES = {"morning": "seq", "afternoon": "seq", "evening": "seq", "night": "seq"}
 VALID_MODES = ("dua", "word", "seq", "bgseq")
 
 
