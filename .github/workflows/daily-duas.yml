@@ -68,10 +68,10 @@ jobs:
           AFTERNOON_MODE: ${{ vars.AFTERNOON_MODE }}
           EVENING_MODE: ${{ vars.EVENING_MODE }}
           # قارئ كل فترة (للنمط bgseq): sudais|husary|minshawi|alafasy|shuraym
-          MORNING_RECITER: ${{ vars.MORNING_RECITER || 'husary' }}
-          AFTERNOON_RECITER: ${{ vars.AFTERNOON_RECITER || 'minshawi' }}
+          MORNING_RECITER: ${{ vars.MORNING_RECITER || 'sudais' }}
+          AFTERNOON_RECITER: ${{ vars.AFTERNOON_RECITER || 'sudais' }}
           NIGHT_MODE: ${{ vars.NIGHT_MODE }}
-          NIGHT_RECITER: ${{ vars.NIGHT_RECITER || 'maher' }}
+          NIGHT_RECITER: ${{ vars.NIGHT_RECITER || 'sudais' }}
           WORD_RECITER: ${{ vars.WORD_RECITER || 'alafasy' }}
           SEQ_RECITER: ${{ vars.SEQ_RECITER || 'sudais' }}
           PRIVACY: ${{ vars.PRIVACY || 'public' }}
