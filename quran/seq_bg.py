@@ -50,7 +50,7 @@ RECITERS = {
     "ajamy":    ("ahmed_ibn_ali_al_ajamy_128kbps", "أحمد العجمي"),
     "shatri":   ("Abu_Bakr_Ash-Shaatree_128kbps",  "أبو بكر الشاطري"),
 }
-DEFAULT_RECITER = {"morning": "husary", "afternoon": "minshawi", "evening": "sudais", "night": "maher"}
+DEFAULT_RECITER = {"morning": "sudais", "afternoon": "sudais", "evening": "sudais", "night": "sudais"}
 
 # مصدر صوت احتياطي (أسماء الإصدارات في cdn.islamic.network — غير مجرّبة هنا؛ تُستعمل فقط عند فشل everyayah)
 MIRROR = {"sudais": "ar.abdurrahmaansudais", "husary": "ar.husary", "minshawi": "ar.minshawi",
@@ -571,12 +571,13 @@ def _ffmpeg_cut(src, s_, e_, dst):
 
 def build(st, slot, posts_dir):
     from quran.post import Post
-    key = "qseq" if slot == "evening" else f"qseq_{slot}"
-    cur = st.setdefault(key, {"surah": 1, "ayah": 1, "cycle": 1, "done": 0,
-                              "skipped": 0, "skipped_list": []})
     up = slot.upper()
     custom = os.environ.get(f"{up}_RECITER_FOLDER", "").strip()
-    rkey = os.environ.get(f"{up}_RECITER", "").strip().lower() or DEFAULT_RECITER.get(slot, "husary")
+    rkey = os.environ.get(f"{up}_RECITER", "").strip().lower() or DEFAULT_RECITER.get(slot, "sudais")
+    # السديس له مؤشر واحد مشترك (qseq) بين كل الفترات فتتابع فيديوهاته بلا تكرار؛ لكل قارئ آخر مؤشر لفترته
+    key = "qseq" if (slot == "evening" or (rkey == "sudais" and not custom)) else f"qseq_{slot}"
+    cur = st.setdefault(key, {"surah": 1, "ayah": 1, "cycle": 1, "done": 0,
+                              "skipped": 0, "skipped_list": []})
     if custom:
         folder, rname, rkey = custom, os.environ.get(f"{up}_RECITER_NAME", "").strip() or custom, ""
     else:
