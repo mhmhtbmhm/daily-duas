@@ -39,7 +39,7 @@ jobs:
       - name: System packages (ffmpeg + Arabic text shaping)
         run: |
           for i in 1 2 3; do
-            sudo apt-get update -y && sudo apt-get install -y --no-install-recommends ffmpeg libraqm0 libfribidi0 libharfbuzz0b && break
+            sudo apt-get update -y && sudo apt-get install -y --no-install-recommends ffmpeg libraqm0 libfribidi0 libharfbuzz0b fonts-dejavu-core && break
             echo "apt attempt $i failed"; sleep 15
           done
           ffmpeg -version | head -1
@@ -62,13 +62,38 @@ jobs:
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          # اختياري (Settings ▸ Variables): نوع كل فترة dua|word|seq، والقراء
+          # اختياري (Settings ▸ Variables): نوع كل فترة dua|word|seq|bgseq
+          # الافتراضي: morning=bgseq, afternoon=bgseq, evening=seq (السديس)
           MORNING_MODE: ${{ vars.MORNING_MODE }}
           AFTERNOON_MODE: ${{ vars.AFTERNOON_MODE }}
           EVENING_MODE: ${{ vars.EVENING_MODE }}
+          # قارئ كل فترة (للنمط bgseq): sudais|husary|minshawi|alafasy|shuraym
+          MORNING_RECITER: ${{ vars.MORNING_RECITER || 'husary' }}
+          AFTERNOON_RECITER: ${{ vars.AFTERNOON_RECITER || 'minshawi' }}
+          NIGHT_MODE: ${{ vars.NIGHT_MODE }}
+          NIGHT_RECITER: ${{ vars.NIGHT_RECITER || 'maher' }}
           WORD_RECITER: ${{ vars.WORD_RECITER || 'alafasy' }}
           SEQ_RECITER: ${{ vars.SEQ_RECITER || 'sudais' }}
           PRIVACY: ${{ vars.PRIVACY || 'public' }}
+          # تنبيهات تيليغرام (اختياري): أضف السرّين TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NOTIFY_SUCCESS: ${{ vars.NOTIFY_SUCCESS }}
+          # ترجمة اختيارية تحت الآيات: fr أو en (اتركها فارغة لتعطيلها)
+          TRANSLATION: ${{ vars.TRANSLATION }}
+          # قوائم تشغيل يوتيوب (اختياري، تحتاج توكن بصلاحية youtube): معرّف القائمة لكل فترة
+          YT_PLAYLIST_MORNING: ${{ vars.YT_PLAYLIST_MORNING }}
+          YT_PLAYLIST_AFTERNOON: ${{ vars.YT_PLAYLIST_AFTERNOON }}
+          YT_PLAYLIST_EVENING: ${{ vars.YT_PLAYLIST_EVENING }}
+          YT_PLAYLIST_NIGHT: ${{ vars.YT_PLAYLIST_NIGHT }}
+          # تعليق أول تلقائي (true) — يحتاج صلاحية youtube.force-ssl؛ والصورة المصغّرة (true افتراضيًا) تحتاج قناة موثّقة
+          YT_FIRST_COMMENT: ${{ vars.YT_FIRST_COMMENT }}
+          YT_THUMBNAIL: ${{ vars.YT_THUMBNAIL }}
+          # إبراز الكلمة الجارية (تقدير بالتناسب مع عدد الحروف): HIGHLIGHT=words ، وضبط التأخير بالثواني HIGHLIGHT_OFFSET
+          HIGHLIGHT: ${{ vars.HIGHLIGHT }}
+          HIGHLIGHT_OFFSET: ${{ vars.HIGHLIGHT_OFFSET }}
+          # شدة الصبغة الخضراء فوق فيديو الخلفية (0-255) — اختياري
+          BG_TINT: ${{ vars.BG_TINT || '170' }}
         run: |
           # ثلاث محاولات كاملة؛ publish.py آمن للإعادة (لا يتحرك مؤشر قبل النجاح، ويتخطى فترة نُشرت اليوم)
           for i in 1 2 3; do
@@ -91,4 +116,18 @@ jobs:
               git pull --rebase --autostash || true
               sleep $((i * 4))
             done
+          fi
+
+      - name: Notify failure (Telegram)
+        if: failure()
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SLOT_TXT: ${{ github.event.inputs.slot }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              -d chat_id="${TG_CHAT}" \
+              --data-urlencode text="❌ فشل نشر فترة ${SLOT_TXT:-؟}"$'\n'"${RUN_URL}" > /dev/null || true
           fi
