@@ -4,6 +4,7 @@ publish.py — منسّق النشر اليومي (3 فترات) على Facebook
   morning   : تلاوة متتابعة من أول المصحف بصوت قارئ مستقل + خلفية فيديو عشوائية (bgseq)
   afternoon : تلاوة متتابعة من أول المصحف بصوت قارئ مستقل + خلفية فيديو عشوائية (bgseq)
   evening   : التلاوة المتتابعة بصوت السديس (seq) — يكمل من حيث توقف
+  night     : فترة رابعة اختيارية (bgseq بقارئ مستقل) — تُشغَّل فقط إن أضفت لها مهمة في cron-job.org بـ slot=night
 
 كل فترة لها مؤشر مستقل في state.json:  morning/afternoon → qseq_<slot> ،  evening → qseq
 الأنواع المتاحة: dua | word | seq | bgseq  (تُغيَّر عبر MORNING_MODE ... إلخ)
@@ -19,6 +20,7 @@ publish.py — منسّق النشر اليومي (3 فترات) على Facebook
 import glob
 import os
 import json
+import re
 import subprocess
 import sys
 import time
@@ -142,6 +144,18 @@ def git_commit_and_push(filepaths, message, tries=5):
         time.sleep(4 * i)
     print("❌ تعذّر دفع state.json — الخطوة الأخيرة في الـ workflow ستعيد المحاولة", file=sys.stderr)
     return False
+
+
+def notify(text):
+    """إشعار اختياري على تيليغرام (TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID). لا يرفع استثناءً أبدًا."""
+    tok, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    if not (tok and chat):
+        return
+    try:
+        requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                      data={"chat_id": chat, "text": text[:3900]}, timeout=15)
+    except Exception as e:                                       # noqa: BLE001
+        print("⚠️  تيليغرام:", e)
 
 
 def _log_response_error(prefix, resp):
@@ -406,6 +420,8 @@ POSTS_DIR = os.environ.get("POSTS_DIR") or POSTS_DIR
 
 # ==================== YouTube ====================
 
+CURRENT_SLOT = SLOT
+
 def post_to_youtube(post):
     import inspect
     from youtube_upload import upload_short
@@ -415,7 +431,32 @@ def post_to_youtube(post):
                  ("made_for_kids", False)):
         if k in params:
             kw[k] = v
-    return upload_short(post.video, title=post.title[:100], description=post.description[:4900], **kw)
+    resp = upload_short(post.video, title=post.title[:100], description=post.description[:4900], **kw)
+    pid = os.environ.get(f"YT_PLAYLIST_{CURRENT_SLOT.upper()}", "").strip()     # قائمة تشغيل لكل فترة (اختياري)
+    if pid and isinstance(resp, dict) and resp.get("id"):
+        try:
+            from youtube_upload import add_to_playlist
+            add_to_playlist(resp["id"], pid)
+            print("   📋 أُضيف إلى قائمة التشغيل")
+        except Exception as e:                                   # noqa: BLE001
+            print("⚠️  قائمة التشغيل (تحتاج صلاحية youtube في التوكن):", str(e)[:150])
+    vid = resp.get("id") if isinstance(resp, dict) else None
+    thumb = post.video[:-4] + ".jpg"
+    if vid and os.path.isfile(thumb) and os.environ.get("YT_THUMBNAIL", "true").lower() != "false":
+        try:
+            from youtube_upload import set_thumbnail
+            set_thumbnail(vid, thumb)
+            print("   🖼️  صورة مصغّرة")
+        except Exception as e:                                   # noqa: BLE001
+            print("⚠️  الصورة المصغّرة (تحتاج قناة موثّقة):", str(e)[:150])
+    if vid and os.environ.get("YT_FIRST_COMMENT", "").lower() == "true":
+        try:
+            from youtube_upload import add_comment
+            add_comment(vid, post.description.rsplit("\n\n#", 1)[0][:5000])
+            print("   💬 تعليق أول")
+        except Exception as e:                                   # noqa: BLE001
+            print("⚠️  التعليق الأول (يحتاج صلاحية youtube.force-ssl):", str(e)[:150])
+    return resp
 
 
 # ==================== أدوات الاستمرارية ====================
@@ -448,7 +489,35 @@ def assert_short(path):
     return dur
 
 
-VALID_SLOTS = ("morning", "afternoon", "evening")
+def quality_check(path):
+    """فحص جودة قبل النشر: صوت غير صامت + إطار فيه محتوى (ليس فارغًا/لونًا واحدًا)."""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", path, "-vn", "-af", "volumedetect", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    m = re.search(r"mean_volume: (-?[0-9.]+) dB", r.stderr)
+    if not m:
+        raise RuntimeError("الفيديو بلا مسار صوتي")
+    if float(m.group(1)) < -45:
+        raise RuntimeError(f"الصوت شبه صامت ({m.group(1)} dB)")
+    from PIL import Image, ImageStat
+    tmp = path + ".qc.png"
+    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of",
+                                "default=noprint_wrappers=1:nokey=1", path],
+                               capture_output=True, text=True, check=True).stdout.strip())
+    subprocess.run(["ffmpeg", "-y", "-ss", f"{min(3.0, dur / 2):.2f}", "-i", path, "-frames:v", "1", tmp,
+                    "-loglevel", "error"], check=True)
+    try:
+        sd = ImageStat.Stat(Image.open(tmp).convert("L")).stddev[0]
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    if sd < 6:
+        raise RuntimeError(f"الإطار شبه فارغ (stddev={sd:.1f})")
+    return float(m.group(1)), sd
+
+
+VALID_SLOTS = ("morning", "afternoon", "evening", "night")
 
 
 def resolve_slot(raw):
@@ -462,7 +531,7 @@ def resolve_slot(raw):
 # نوع المحتوى لكل فترة (يمكن تغييره من متغيرات المستودع): dua | word | seq | bgseq
 #   seq   = السديس المتتابع (مؤشر qseq الحالي)
 #   bgseq = قارئ مستقل لكل فترة (مؤشر qseq_<slot>) + خلفية فيديو عشوائية
-DEFAULT_MODES = {"morning": "bgseq", "afternoon": "bgseq", "evening": "seq"}
+DEFAULT_MODES = {"morning": "bgseq", "afternoon": "bgseq", "evening": "seq", "night": "bgseq"}
 VALID_MODES = ("dua", "word", "seq", "bgseq")
 
 
@@ -534,7 +603,8 @@ def build_with_fallback(state, slot, duas):
             print(f"🛠️  بناء ({mode}) للفترة {slot}")
             post = BUILDERS[mode](st, slot, duas)
             dur = assert_short(post.video)
-            print(f"✅ الفيديو جاهز: {post.video} ({dur:.1f}ث)")
+            vol, sd = quality_check(post.video)
+            print(f"✅ الفيديو جاهز: {post.video} ({dur:.1f}ث، صوت {vol} dB، تباين {sd:.0f})")
             return post, st
         except Exception as e:                                   # noqa: BLE001
             errors.append(f"{mode}: {e}")
@@ -605,6 +675,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     slot = resolve_slot(args.slot)
+    global CURRENT_SLOT
+    CURRENT_SLOT = slot
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     duas = load_json(DUAS_PATH, [])
     state = load_json(STATE_PATH, {})
@@ -638,11 +710,21 @@ def main(argv=None):
     new_state.setdefault("last_run", {})[slot] = today
     save_json(STATE_PATH, new_state)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    git_commit_and_push([os.path.relpath(STATE_PATH, BASE_DIR)], f"Auto: state update {stamp} ({post.label})")
+    files = [os.path.relpath(STATE_PATH, BASE_DIR)]
     try:
-        os.remove(post.video)
-    except OSError:
-        pass
+        import status
+        files.append(os.path.relpath(status.write(new_state, os.path.join(BASE_DIR, "STATUS.md")), BASE_DIR))
+    except Exception as e:                                       # noqa: BLE001
+        print("⚠️  STATUS.md:", e)
+    git_commit_and_push(files, f"Auto: state update {stamp} ({post.label})")
+    if os.environ.get("NOTIFY_SUCCESS", "").lower() == "true":
+        ok = ", ".join(k for k, v in results.items() if v) or "—"
+        notify(f"✅ {post.label}\n{post.title}\nنُشر على: {ok}")
+    for f in (post.video, post.video[:-4] + ".jpg"):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
     return 0
 
 
