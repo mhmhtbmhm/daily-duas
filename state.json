@@ -8,12 +8,13 @@
   "index_audio": 30,
   "qseq": {
     "surah": 2,
-    "ayah": 102,
+    "ayah": 106,
     "cycle": 1,
-    "done": 39,
-    "skipped": 1,
+    "done": 40,
+    "skipped": 2,
     "skipped_list": [
-      "2:61"
+      "2:61",
+      "2:102"
     ]
   },
   "last_run": {
