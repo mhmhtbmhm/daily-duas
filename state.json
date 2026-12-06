@@ -19,7 +19,7 @@
   "last_run": {
     "evening": "2026-12-05",
     "afternoon": "2026-12-05",
-    "morning": "2026-12-05"
+    "morning": "2026-12-06"
   },
   "qw_used": [
     "82:13:1",
@@ -61,6 +61,14 @@
     "74:18:1"
   ],
   "qseq_afternoon": {
+    "surah": 2,
+    "ayah": 1,
+    "cycle": 1,
+    "done": 1,
+    "skipped": 0,
+    "skipped_list": []
+  },
+  "qseq_morning": {
     "surah": 2,
     "ayah": 1,
     "cycle": 1,
