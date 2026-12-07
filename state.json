@@ -8,9 +8,9 @@
   "index_audio": 30,
   "qseq": {
     "surah": 2,
-    "ayah": 115,
+    "ayah": 118,
     "cycle": 1,
-    "done": 44,
+    "done": 45,
     "skipped": 2,
     "skipped_list": [
       "2:61",
@@ -18,7 +18,7 @@
     ]
   },
   "last_run": {
-    "evening": "2026-12-06",
+    "evening": "2026-12-07",
     "afternoon": "2026-12-07",
     "morning": "2026-12-07",
     "night": "2026-12-07"
