@@ -531,9 +531,9 @@ def resolve_slot(raw):
 # نوع المحتوى لكل فترة (يمكن تغييره من متغيرات المستودع): dua | word | seq | bgseq
 #   seq   = السديس المتتابع (مؤشر qseq الحالي)
 #   bgseq = قارئ مستقل لكل فترة (مؤشر qseq_<slot>) + خلفية فيديو عشوائية
-# الافتراضي: كل الفترات الأربع بصوت السديس عبر محرّك seq القديم المجرَّب، وتتابع من مؤشر واحد مشترك (qseq).
-# للتصميم الجديد + فيديو الخلفية بنفس صوت السديس ونفس المؤشر: اضبط <SLOT>_MODE=bgseq
-DEFAULT_MODES = {"morning": "seq", "afternoon": "seq", "evening": "seq", "night": "seq"}
+# الافتراضي: كل الفترات الأربع بصوت السديس بالتصميم الجديد وفيديو الخلفية (bgseq) على المؤشر المشترك qseq.
+# إن فشل bgseq يُستعمل تلقائيًا محرّك seq القديم المجرَّب (نفس السديس ونفس المؤشر) بدل ترك الفترة بلا نشر.
+DEFAULT_MODES = {"morning": "bgseq", "afternoon": "bgseq", "evening": "bgseq", "night": "bgseq"}
 VALID_MODES = ("dua", "word", "seq", "bgseq")
 
 
@@ -595,7 +595,8 @@ def build_with_fallback(state, slot, duas):
     primary = mode_for(slot)
     # قرآن فقط: لا دعاء احتياطي. بدلًا منه نعيد محاولة بناء المسار نفسه مرة ثانية.
     if QURAN_ONLY:
-        order = [primary, primary]
+        sudais = (os.environ.get(f"{slot.upper()}_RECITER", "").strip().lower() or "sudais") == "sudais"
+        order = [primary, "seq" if (primary == "bgseq" and sudais) else primary]
     else:
         order = [primary] + ([] if primary == "dua" else ["dua"])
     errors = []
