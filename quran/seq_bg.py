@@ -22,8 +22,15 @@ import requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-# جذر المستودع: نفس المجلد إن كان فيه assets/ (رُفع في الجذر)، وإلا المجلد الأب (quran/)
-BASE = _HERE if os.path.isdir(os.path.join(_HERE, "assets")) else os.path.dirname(_HERE)
+def _repo_root():
+    """جذر المستودع = المجلد الذي فيه publish.py (سواء وُضع هذا الملف في quran/ أو في الجذر)."""
+    for c in (os.path.dirname(_HERE), _HERE, os.getcwd()):
+        if os.path.isfile(os.path.join(c, "publish.py")):
+            return c
+    return os.path.dirname(_HERE)
+
+
+BASE = _repo_root()
 BG_DIR = os.path.join(BASE, "backgrounds")
 NOTO = os.path.join(BASE, "assets", "NotoNaskhArabic-Bold.ttf")
 
@@ -75,24 +82,71 @@ def _mirror_url(rkey, s, a):
 
 
 # ---------------------------------------------------------------- خطوط
-def _find_quran_font():
-    """خط نص الآيات: QURAN_FONT ثم أي خط مصحفي داخل quran/ أو assets/ ثم Noto."""
-    env = os.environ.get("QURAN_FONT")
-    if env and os.path.isfile(env):
-        return env
+def _openable(path):
+    """هل يفتح Pillow هذا الخط فعلًا؟ (يتجاوز الملفات المفقودة أو التالفة أو مؤشرات LFS)."""
+    try:
+        ImageFont.truetype(path, 20)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _all_fonts():
     files = []
     for d in (os.path.join(BASE, "quran"), os.path.join(BASE, "assets")):
         for ext in ("ttf", "otf"):
             files += glob.glob(os.path.join(d, "**", f"*.{ext}"), recursive=True)
-    for kw in ("uthmanic", "hafs", "qpc", "kfgq", "mushaf", "quran", "amiri"):
-        for f in sorted(files):
-            if kw in os.path.basename(f).lower():
+    for ext in ("ttf", "otf"):                          # خطوط موضوعة في جذر المستودع نفسه
+        files += glob.glob(os.path.join(BASE, f"*.{ext}"))
+    seen, out = set(), []
+    for f in sorted(files):
+        if f not in seen:
+            seen.add(f)
+            out.append(f)
+    return out
+
+
+def _pick(env_name, keywords, exclude=()):
+    """أول خط صالح: متغير البيئة ثم الملفات التي يطابق اسمها الكلمات بالترتيب."""
+    env = os.environ.get(env_name, "").strip()
+    if env and os.path.isfile(env) and _openable(env):
+        return env
+    files = _all_fonts()
+    for kw in keywords:
+        for f in files:
+            n = os.path.basename(f).lower()
+            if kw in n and not any(x in n for x in exclude) and _openable(f):
                 return f
-    return NOTO
+    return None
+
+
+def _find_quran_font():
+    """خط نص الآيات: QURAN_FONT ثم خط مصحفي في المستودع (Amiri Quran/Uthmanic/...) ثم أي خط عربي صالح."""
+    f = _pick("QURAN_FONT", ("uthmanic", "hafs", "qpc", "kfgq", "mushaf", "amiriquran", "quran", "amiri"))
+    if f:
+        return f
+    f = _pick("QURAN_FONT", ("naskh", "noto", "arab", "kufi", "cairo", "tajawal", "scheherazade", "lateef"))
+    if f:
+        return f
+    f = next((x for x in _all_fonts() if _openable(x)), None)
+    if f:
+        return f
+    raise FileNotFoundError("لا يوجد أي خط صالح في المستودع (ضع خطًا عربيًا في assets/ أو quran/)")
+
+
+def _find_head_font():
+    """خط العناوين: HEAD_FONT ثم Noto Naskh Bold ثم أي خط عربي غامق/نسخ، وأخيرًا خط الآيات نفسه."""
+    f = _pick("HEAD_FONT", ("notonaskharabic-bold", "notonaskh", "noto", "naskh", "kufi", "cairo", "tajawal"))
+    return f or _find_quran_font()
+
+
+_FONT_CACHE = {}
 
 
 def _fonts():
-    return _find_quran_font(), (os.environ.get("HEAD_FONT") or NOTO)
+    if "f" not in _FONT_CACHE:
+        _FONT_CACHE["f"] = (_find_quran_font(), _find_head_font())
+    return _FONT_CACHE["f"]
 
 
 # ---------------------------------------------------------------- أدوات
@@ -596,7 +650,7 @@ def build(st, slot, posts_dir):
         folder, rname = RECITERS[rkey]
     print(f"📖 {slot}: القارئ {rname} — المؤشر {cur['surah']}:{cur['ayah']}"
           f"{' (جزء ' + str(cur.get('part', 0) + 1) + ')' if cur.get('part') else ''}"
-          f" — الخط: {os.path.basename(_fonts()[0])}")
+          f" — الخطوط: آيات={os.path.basename(_fonts()[0])}، عناوين={os.path.basename(_fonts()[1])}")
 
     os.makedirs(posts_dir, exist_ok=True)
     tmp = os.path.join(posts_dir, f"_tmp_{slot}")
