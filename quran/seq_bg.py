@@ -39,8 +39,10 @@ MAX_AUDIO = 56.0
 FADE = 0.35
 GOLD = (226, 196, 128)
 GREEN_TOP, GREEN_BOT = (15, 66, 59), (8, 40, 38)
-GLASS_BLUR = float(os.environ.get("GLASS_BLUR", "7"))   # قوة ضبابية الزجاج خلف اللوحة (GLASS=off للتعطيل)
-BG_TINT = int(os.environ.get("BG_TINT", "170"))   # شدة الصبغة الخضراء فوق فيديو الخلفية (0-255)
+# الضبابية تُحسب على نسخة بربع الدقة (sigma=4 ≈ 16 بكسل فعليًا). كلما زادت القيمة زادت الضبابية.
+BG_BLUR = float(os.environ.get("BG_BLUR", "4"))         # ضبابية فيديو الخلفية كله (0 للتعطيل)
+GLASS_BLUR = float(os.environ.get("GLASS_BLUR", "12"))  # ضبابية إضافية خلف لوحة النص (GLASS=off للتعطيل)
+BG_TINT = int(os.environ.get("BG_TINT", "30"))    # شدة الصبغة الخضراء فوق فيديو الخلفية (0-255)؛ الأقل = أشفّ
 
 # مجلدات القراء في everyayah.com
 RECITERS = {
@@ -357,9 +359,9 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     # --- 1) الخلفية: تدرّج أخضر + توهج خلف الرأس + تعتيم الأطراف
     tint = _gradient(255 if opaque else BG_TINT)
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).ellipse([W / 2 - 520, 120, W / 2 + 520, 620], fill=(60, 150, 125, 95 if opaque else 70))
+    ImageDraw.Draw(glow).ellipse([W / 2 - 520, 120, W / 2 + 520, 620], fill=(60, 150, 125, 95 if opaque else 0))
     tint.alpha_composite(glow.filter(ImageFilter.GaussianBlur(120)))
-    vig_mask = Image.radial_gradient("L").resize((W, H)).point(lambda v: max(0, int((v - 110) * 0.95)))
+    vig_mask = Image.radial_gradient("L").resize((W, H)).point(lambda v: max(0, int((v - 110) * (0.95 if opaque else 0.22))))
     vig = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     vig.putalpha(vig_mask)
     tint.alpha_composite(vig)
@@ -370,17 +372,20 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     PW, PH = W + 160, H + 160
     pat = Image.new("RGBA", (PW, PH), (0, 0, 0, 0))
     pd = ImageDraw.Draw(pat)
+    pf = 1.0 if opaque else 0.4                      # النقش أخفت فوق الفيديو
     cell = 150
     for j in range(-1, PH // cell + 2):
         for i in range(-1, PW // cell + 2):
-            _star(pd, i * cell, j * cell, 50, outline=(255, 255, 255, 16), width=2)
-            _star(pd, i * cell + cell / 2, j * cell + cell / 2, 22, outline=(255, 255, 255, 12), width=2)
+            _star(pd, i * cell, j * cell, 50, outline=(255, 255, 255, int(16 * pf)), width=2)
+            _star(pd, i * cell + cell / 2, j * cell + cell / 2, 22, outline=(255, 255, 255, int(12 * pf)), width=2)
     pat_p = os.path.join(tmp, "pattern.png")
     pat.save(pat_p)
 
     # --- 3) الزخارف والنصوص
     deco = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(deco)
+    halo = Image.new("RGBA", (W, H), (0, 0, 0, 0))     # ظل محلي خلف الحروف فقط لوضوحها فوق فيديو شفّاف
+    hd = ImageDraw.Draw(halo)
     d.rounded_rectangle([20, 20, W - 20, H - 20], radius=44, outline=GOLD + (235,), width=3)
     d.rounded_rectangle([38, 38, W - 38, H - 38], radius=34, outline=GOLD + (140,), width=2)
     for quad, (cx, cy) in enumerate(((46, 46), (W - 46, 46), (W - 46, H - 46), (46, H - 46))):
@@ -389,6 +394,9 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
 
     def center(t, font, y, fill=GOLD):
         b = d.textbbox((0, 0), t, font=font, direction="rtl")
+        if not opaque:
+            hd.text(((W - (b[2] - b[0])) / 2, y), t, font=font, fill=(0, 0, 0, 215), direction="rtl",
+                    stroke_width=7, stroke_fill=(0, 0, 0, 215))
         d.text(((W - (b[2] - b[0])) / 2, y), t, font=font, fill=fill, direction="rtl")
         return b[2] - b[0]
 
@@ -402,7 +410,12 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
         _diamond(d, x1 + sgn * 14, ly, 8, GOLD + (255,))
         d.ellipse([x1 + sgn * 36 - 4, ly - 4, x1 + sgn * 36 + 4, ly + 4], fill=GOLD + (200,))
     # اسم السورة: توهج + ظل
-    _glow_text(deco, f"سورة {surah_plain}", ImageFont.truetype(head_font, 124), 272, GOLD)
+    sfont = ImageFont.truetype(head_font, 124)
+    if not opaque:                                      # ظل محلي خلف اسم السورة فوق الفيديو
+        sb = d.textbbox((0, 0), f"سورة {surah_plain}", font=sfont, direction="rtl")
+        hd.text(((W - (sb[2] - sb[0])) / 2, 272), f"سورة {surah_plain}", font=sfont, fill=(0, 0, 0, 225),
+                direction="rtl", stroke_width=10, stroke_fill=(0, 0, 0, 225))
+    _glow_text(deco, f"سورة {surah_plain}", sfont, 272, GOLD)
     d = ImageDraw.Draw(deco)
 
     # فاصل زخرفي تحت اسم السورة
@@ -416,7 +429,7 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
 
     # لوحة الآيات: ظل ناعم + تعبئة + حد مزدوج + نجوم الأركان
     sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(sh).rounded_rectangle([PANEL[0], PANEL[1] + 14, PANEL[2], PANEL[3] + 14], radius=56, fill=(0, 0, 0, 150))
+    ImageDraw.Draw(sh).rounded_rectangle([PANEL[0], PANEL[1] + 14, PANEL[2], PANEL[3] + 14], radius=56, fill=(0, 0, 0, 150 if opaque else 40))
     deco.alpha_composite(sh.filter(ImageFilter.GaussianBlur(24)))
     d = ImageDraw.Draw(deco)
     d.rounded_rectangle(PANEL, radius=56, fill=dark + (150 if not opaque else 80,), outline=GOLD + (220,), width=3)
@@ -438,6 +451,8 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
         x0 = W / 2 + sgn * (nw / 2 + 28)
         d.line([(x0, 1636), (x0 + sgn * 90, 1636)], fill=GOLD + (170,), width=2)
         _diamond(d, x0 + sgn * 104, 1636, 6, GOLD + (230,))
+    if not opaque:
+        deco = Image.alpha_composite(halo.filter(ImageFilter.GaussianBlur(9)), deco)
     deco_p = os.path.join(tmp, "deco.png")
     deco.save(deco_p)
     return tint_p, pat_p, deco_p
@@ -615,7 +630,8 @@ def _advance(cur, nxt_ayah, count):
     return s, nxt_ayah, cycle
 
 
-def _pick_background(rev):
+def _pick_background(rev, last=None):
+    """فيديو عشوائي من المجموعة، ويتفادى الفيديو الذي استُعمل في النشرة السابقة إن وُجد غيره."""
     pool = []
     sub = {"Meccan": "makki", "Medinan": "madani"}.get(rev, "")
     if sub:
@@ -624,7 +640,11 @@ def _pick_background(rev):
         pool = glob.glob(os.path.join(BG_DIR, "*.mp4"))
     if not pool:
         pool = glob.glob(os.path.join(BG_DIR, "**", "*.mp4"), recursive=True)
-    return random.choice(sorted(pool)) if pool else None
+    pool = sorted(pool)
+    if last and len(pool) > 1:
+        rest = [f for f in pool if os.path.relpath(f, BG_DIR) != last]
+        pool = rest or pool
+    return random.choice(pool) if pool else None
 
 
 # ---------------------------------------------------------------- البناء
@@ -705,7 +725,7 @@ def build(st, slot, posts_dir):
     adur = _dur(audio)
 
     # الطبقة الثابتة + صفحات النص
-    bg = _pick_background(rev)
+    bg = _pick_background(rev, st.get("bg_last"))
     if long_part:
         rng = f"الآية {_ar(first)} — الجزء {_ar(part + 1)} من {_ar(nparts)}"
     elif first == last:
@@ -746,8 +766,20 @@ def build(st, slot, posts_dir):
     if bg:
         bdur = _dur(bg)
         need = adur + 0.5
-        start = random.uniform(0, bdur - need) if bdur > need + 1 else 0
-        print(f"🎞️  الخلفية: {os.path.relpath(bg, BASE)} من {start:.1f}ث")
+        # نقطة بداية عشوائية موحّدة على كامل مدة الفيديو (يتسع المقطع بالكامل قبل نهايته؛ والقصير يُكرَّر تلقائيًا)
+        bname = os.path.relpath(bg, BG_DIR)
+        recent = st.get("bg_recent", [])
+        start = 0.0
+        if bdur > need + 1:
+            hi = bdur - need
+            for _ in range(25):                 # عشوائي على كامل المدة، مع تفادي ما استُعمل حديثًا من الفيديو نفسه
+                c = random.uniform(0, hi)
+                start = c
+                if all(not (n == bname and abs(c - s0) < need + 20) for n, s0 in recent):
+                    break
+        st["bg_last"] = bname
+        st["bg_recent"] = (recent + [[bname, round(start, 1)]])[-40:]
+        print(f"🎞️  الخلفية: {os.path.relpath(bg, BASE)} (مدته {bdur / 60:.1f} د) من الثانية {start:.0f}")
         bg_in = ["-ss", f"{start:.2f}", "-stream_loop", "-1", "-i", bg]
     else:
         print(f"ℹ️  لا فيديوهات في {BG_DIR} — الخلفية الخضراء الثابتة")
@@ -766,13 +798,15 @@ def build(st, slot, posts_dir):
         cmd += ["-i", _panel_mask(tmp)]
         v0 = (f"[vg];[vg]split=2[va][vb];"
               f"[vb]scale={W // 4}:{H // 4}:flags=bilinear,gblur=sigma={GLASS_BLUR}:steps=2,"
-              f"scale={W}:{H}:flags=bicubic,eq=brightness=-0.22:saturation=0.85[vbb];"
+              f"scale={W}:{H}:flags=bicubic,eq=brightness=-0.30:saturation=0.8[vbb];"
               f"[{mi}:v]format=gray,loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB)[mk];"
               f"[vbb][mk]alphamerge[vbm];[va][vbm]overlay=0:0:format=yuv420[v0];")
     else:
         v0 = "[v0];"
-    fc = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
-          f"fps={FPS},eq=brightness=-0.08:saturation=1.05,format=yuv420p{v0}"
+    soft = (f"scale={W // 4}:{H // 4}:flags=bilinear,gblur=sigma={BG_BLUR}:steps=2,scale={W}:{H}:flags=bicubic,"
+            if (bg is not None and BG_BLUR > 0) else "")
+    fc = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},{soft}"
+          f"fps={FPS},eq=brightness={-0.02 if bg else -0.08}:saturation=1.05,format=yuv420p{v0}"
           f"[2:v]{layer}[L2];[3:v]{layer}[L3];[4:v]{layer}[L4];"
           f"[v0][L2]overlay=0:0:format=yuv420[t0];"
           f"[t0][L3]overlay=x='-80+40*sin(t*0.4)':y='-80+40*cos(t*0.3)':format=yuv420[p0];"
