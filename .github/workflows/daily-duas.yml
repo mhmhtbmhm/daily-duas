@@ -30,6 +30,16 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
+      - name: Download background videos (Release tag "backgrounds")
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p backgrounds
+          # يضيف كل ملفات .mp4 المرفقة بإصدار وسمه backgrounds إلى مجلد backgrounds/ (بجانب أي ملفات في المستودع)
+          gh release download backgrounds --repo "${{ github.repository }}" --pattern '*.mp4' --dir backgrounds --clobber \
+            || echo "لا يوجد إصدار backgrounds — نستعمل ما في المستودع أو الخلفية الخضراء"
+          ls -la backgrounds || true
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
