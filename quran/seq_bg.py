@@ -32,6 +32,7 @@ MAX_AUDIO = 56.0
 FADE = 0.35
 GOLD = (226, 196, 128)
 GREEN_TOP, GREEN_BOT = (15, 66, 59), (8, 40, 38)
+GLASS_BLUR = float(os.environ.get("GLASS_BLUR", "7"))   # قوة ضبابية الزجاج خلف اللوحة (GLASS=off للتعطيل)
 BG_TINT = int(os.environ.get("BG_TINT", "170"))   # شدة الصبغة الخضراء فوق فيديو الخلفية (0-255)
 
 # مجلدات القراء في everyayah.com
@@ -285,6 +286,15 @@ def _corner(d, cx, cy, quad):
     _star(d, cx + sx * 30, cy + sy * 30, 11, fill=GOLD + (230,))
 
 
+def _panel_mask(tmp):
+    """قناع اللوحة (أبيض داخل المستطيل المدوَّر) لتطبيق الضبابية على الفيديو خلفها فقط."""
+    m = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(m).rounded_rectangle(PANEL, radius=56, fill=255)
+    p = os.path.join(tmp, "panelmask.png")
+    m.filter(ImageFilter.GaussianBlur(1.5)).save(p)
+    return p
+
+
 def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     """ثلاث طبقات: tint (الخلفية/الصبغة) + pattern (النقش المتحرك ببطء) + deco (الإطار والعناوين واللوحة والتذييل)."""
     quran_font, head_font = _fonts()
@@ -355,7 +365,7 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     ImageDraw.Draw(sh).rounded_rectangle([PANEL[0], PANEL[1] + 14, PANEL[2], PANEL[3] + 14], radius=56, fill=(0, 0, 0, 150))
     deco.alpha_composite(sh.filter(ImageFilter.GaussianBlur(24)))
     d = ImageDraw.Draw(deco)
-    d.rounded_rectangle(PANEL, radius=56, fill=dark + (120 if not opaque else 80,), outline=GOLD + (220,), width=3)
+    d.rounded_rectangle(PANEL, radius=56, fill=dark + (150 if not opaque else 80,), outline=GOLD + (220,), width=3)
     d.rounded_rectangle([PANEL[0] + 12, PANEL[1] + 12, PANEL[2] - 12, PANEL[3] - 12], radius=44,
                         outline=GOLD + (80,), width=1)
     for cx, cy in ((PANEL[0], PANEL[1]), (PANEL[2], PANEL[1]), (PANEL[0], PANEL[3]), (PANEL[2], PANEL[3])):
@@ -695,8 +705,20 @@ def build(st, slot, posts_dir):
     cmd = ["ffmpeg", "-y", *bg_in, "-i", audio, "-i", tint_png, "-i", pat_png, "-i", deco_png]
     for p, s_, e_ in segs:
         cmd += ["-i", p]
+    # زجاج ضبابي أسود خلف لوحة النص فوق فيديو الخلفية (ضبابية بدقة ربع الحجم لسرعة المعالجة)
+    glass = (bg is not None) and os.environ.get("GLASS", "on").strip().lower() != "off"
+    if glass:
+        mi = 5 + len(segs)
+        cmd += ["-i", _panel_mask(tmp)]
+        v0 = (f"[vg];[vg]split=2[va][vb];"
+              f"[vb]scale={W // 4}:{H // 4}:flags=bilinear,gblur=sigma={GLASS_BLUR}:steps=2,"
+              f"scale={W}:{H}:flags=bicubic,eq=brightness=-0.22:saturation=0.85[vbb];"
+              f"[{mi}:v]format=gray,loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB)[mk];"
+              f"[vbb][mk]alphamerge[vbm];[va][vbm]overlay=0:0:format=yuv420[v0];")
+    else:
+        v0 = "[v0];"
     fc = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
-          f"fps={FPS},eq=brightness=-0.08:saturation=1.05,format=yuv420p[v0];"
+          f"fps={FPS},eq=brightness=-0.08:saturation=1.05,format=yuv420p{v0}"
           f"[2:v]{layer}[L2];[3:v]{layer}[L3];[4:v]{layer}[L4];"
           f"[v0][L2]overlay=0:0:format=yuv420[t0];"
           f"[t0][L3]overlay=x='-80+40*sin(t*0.4)':y='-80+40*cos(t*0.3)':format=yuv420[p0];"
