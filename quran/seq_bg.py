@@ -42,7 +42,9 @@ GREEN_TOP, GREEN_BOT = (15, 66, 59), (8, 40, 38)
 # الضبابية تُحسب على نسخة بربع الدقة (sigma=4 ≈ 16 بكسل فعليًا). كلما زادت القيمة زادت الضبابية.
 BG_BLUR = float(os.environ.get("BG_BLUR", "4"))         # ضبابية فيديو الخلفية كله (0 للتعطيل)
 GLASS_BLUR = float(os.environ.get("GLASS_BLUR", "12"))  # ضبابية إضافية خلف لوحة النص (GLASS=off للتعطيل)
-BG_TINT = int(os.environ.get("BG_TINT", "30"))    # شدة الصبغة الخضراء فوق فيديو الخلفية (0-255)؛ الأقل = أشفّ
+BG_TINT = int(os.environ.get("BG_TINT", "6"))     # شدة الصبغة الخضراء فوق فيديو الخلفية (0-255)؛ الأقل = أشفّ
+PANEL_ALPHA = int(os.environ.get("PANEL_ALPHA", "105"))   # عتمة لوحة الآيات فوق الفيديو (0-255)؛ الأقل = أشفّ
+GLASS_DARK = float(os.environ.get("GLASS_DARK", "0.24"))  # تعتيم الفيديو المموَّه خلف اللوحة (0-0.6)
 
 # مجلدات القراء في everyayah.com
 RECITERS = {
@@ -361,7 +363,7 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ImageDraw.Draw(glow).ellipse([W / 2 - 520, 120, W / 2 + 520, 620], fill=(60, 150, 125, 95 if opaque else 0))
     tint.alpha_composite(glow.filter(ImageFilter.GaussianBlur(120)))
-    vig_mask = Image.radial_gradient("L").resize((W, H)).point(lambda v: max(0, int((v - 110) * (0.95 if opaque else 0.22))))
+    vig_mask = Image.radial_gradient("L").resize((W, H)).point(lambda v: max(0, int((v - 110) * (0.95 if opaque else 0))))
     vig = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     vig.putalpha(vig_mask)
     tint.alpha_composite(vig)
@@ -372,7 +374,7 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     PW, PH = W + 160, H + 160
     pat = Image.new("RGBA", (PW, PH), (0, 0, 0, 0))
     pd = ImageDraw.Draw(pat)
-    pf = 1.0 if opaque else 0.4                      # النقش أخفت فوق الفيديو
+    pf = 1.0 if opaque else 0.15                     # النقش أخفت فوق الفيديو
     cell = 150
     for j in range(-1, PH // cell + 2):
         for i in range(-1, PW // cell + 2):
@@ -429,10 +431,10 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
 
     # لوحة الآيات: ظل ناعم + تعبئة + حد مزدوج + نجوم الأركان
     sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(sh).rounded_rectangle([PANEL[0], PANEL[1] + 14, PANEL[2], PANEL[3] + 14], radius=56, fill=(0, 0, 0, 150 if opaque else 40))
+    ImageDraw.Draw(sh).rounded_rectangle([PANEL[0], PANEL[1] + 14, PANEL[2], PANEL[3] + 14], radius=56, fill=(0, 0, 0, 150 if opaque else 0))
     deco.alpha_composite(sh.filter(ImageFilter.GaussianBlur(24)))
     d = ImageDraw.Draw(deco)
-    d.rounded_rectangle(PANEL, radius=56, fill=dark + (150 if not opaque else 80,), outline=GOLD + (220,), width=3)
+    d.rounded_rectangle(PANEL, radius=56, fill=dark + (PANEL_ALPHA if not opaque else 80,), outline=GOLD + (220,), width=3)
     d.rounded_rectangle([PANEL[0] + 12, PANEL[1] + 12, PANEL[2] - 12, PANEL[3] - 12], radius=44,
                         outline=GOLD + (80,), width=1)
     for cx, cy in ((PANEL[0], PANEL[1]), (PANEL[2], PANEL[1]), (PANEL[0], PANEL[3]), (PANEL[2], PANEL[3])):
@@ -443,7 +445,7 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     rw = d.textbbox((0, 0), rng, font=rf, direction="rtl")
     rw = rw[2] - rw[0]
     d.rounded_rectangle([W / 2 - rw / 2 - 64, 1486, W / 2 + rw / 2 + 64, 1580], radius=47,
-                        fill=dark + (150,), outline=GOLD + (210,), width=2)
+                        fill=dark + (150 if opaque else 85,), outline=GOLD + (210,), width=2)
     center(rng, rf, 1497)
     nf = ImageFont.truetype(head_font, 42)
     nw = center(f"تلاوة {reciter_name}", nf, 1610, fill=(238, 238, 232))
@@ -798,7 +800,7 @@ def build(st, slot, posts_dir):
         cmd += ["-i", _panel_mask(tmp)]
         v0 = (f"[vg];[vg]split=2[va][vb];"
               f"[vb]scale={W // 4}:{H // 4}:flags=bilinear,gblur=sigma={GLASS_BLUR}:steps=2,"
-              f"scale={W}:{H}:flags=bicubic,eq=brightness=-0.30:saturation=0.8[vbb];"
+              f"scale={W}:{H}:flags=bicubic,eq=brightness=-{GLASS_DARK}:saturation=0.85[vbb];"
               f"[{mi}:v]format=gray,loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB)[mk];"
               f"[vbb][mk]alphamerge[vbm];[va][vbm]overlay=0:0:format=yuv420[v0];")
     else:
@@ -806,7 +808,7 @@ def build(st, slot, posts_dir):
     soft = (f"scale={W // 4}:{H // 4}:flags=bilinear,gblur=sigma={BG_BLUR}:steps=2,scale={W}:{H}:flags=bicubic,"
             if (bg is not None and BG_BLUR > 0) else "")
     fc = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},{soft}"
-          f"fps={FPS},eq=brightness={-0.02 if bg else -0.08}:saturation=1.05,format=yuv420p{v0}"
+          f"fps={FPS},eq=brightness={0.0 if bg else -0.08}:saturation=1.05,format=yuv420p{v0}"
           f"[2:v]{layer}[L2];[3:v]{layer}[L3];[4:v]{layer}[L4];"
           f"[v0][L2]overlay=0:0:format=yuv420[t0];"
           f"[t0][L3]overlay=x='-80+40*sin(t*0.4)':y='-80+40*cos(t*0.3)':format=yuv420[p0];"
