@@ -103,9 +103,12 @@ jobs:
           HIGHLIGHT: ${{ vars.HIGHLIGHT }}
           HIGHLIGHT_OFFSET: ${{ vars.HIGHLIGHT_OFFSET }}
           # شدة الصبغة الخضراء فوق فيديو الخلفية (0-255) — اختياري
-          BG_TINT: ${{ vars.BG_TINT || '6' }}
-          PANEL_ALPHA: ${{ vars.PANEL_ALPHA || '105' }}
-          GLASS_DARK: ${{ vars.GLASS_DARK || '0.24' }}
+          # الشفافية: خارج الكتابة شفاف تمامًا (BG_TINT=0)، ومناطق الكتابة بإعدادها الأغمق
+          BG_TINT: ${{ vars.BG_TINT || '0' }}
+          PANEL_ALPHA: ${{ vars.PANEL_ALPHA || '150' }}
+          GLASS_DARK: ${{ vars.GLASS_DARK || '0.30' }}
+          # FRAME=off يخفي الإطار الذهبي الرفيع وزخارف الأركان فوق الفيديو (اتركه فارغًا لإبقائها)
+          FRAME: ${{ vars.FRAME }}
         run: |
           # ثلاث محاولات كاملة؛ publish.py آمن للإعادة (لا يتحرك مؤشر قبل النجاح، ويتخطى فترة نُشرت اليوم)
           for i in 1 2 3; do
