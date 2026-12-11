@@ -42,9 +42,10 @@ GREEN_TOP, GREEN_BOT = (15, 66, 59), (8, 40, 38)
 # الضبابية تُحسب على نسخة بربع الدقة (sigma=4 ≈ 16 بكسل فعليًا). كلما زادت القيمة زادت الضبابية.
 BG_BLUR = float(os.environ.get("BG_BLUR", "4"))         # ضبابية فيديو الخلفية كله (0 للتعطيل)
 GLASS_BLUR = float(os.environ.get("GLASS_BLUR", "12"))  # ضبابية إضافية خلف لوحة النص (GLASS=off للتعطيل)
-BG_TINT = int(os.environ.get("BG_TINT", "6"))     # شدة الصبغة الخضراء فوق فيديو الخلفية (0-255)؛ الأقل = أشفّ
-PANEL_ALPHA = int(os.environ.get("PANEL_ALPHA", "105"))   # عتمة لوحة الآيات فوق الفيديو (0-255)؛ الأقل = أشفّ
-GLASS_DARK = float(os.environ.get("GLASS_DARK", "0.24"))  # تعتيم الفيديو المموَّه خلف اللوحة (0-0.6)
+BG_TINT = int(os.environ.get("BG_TINT", "0"))     # صبغة خضراء فوق فيديو الخلفية (0 = شفاف تمامًا خارج الكتابة)
+PANEL_ALPHA = int(os.environ.get("PANEL_ALPHA", "150"))   # عتمة لوحة الآيات فوق الفيديو (0-255)؛ الأقل = أشفّ
+FRAME_ON = os.environ.get("FRAME", "on").strip().lower() != "off"   # الإطار الذهبي الرفيع وزخارف الأركان
+GLASS_DARK = float(os.environ.get("GLASS_DARK", "0.30"))  # تعتيم الفيديو المموَّه خلف اللوحة (0-0.6)
 
 # مجلدات القراء في everyayah.com
 RECITERS = {
@@ -374,7 +375,7 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     PW, PH = W + 160, H + 160
     pat = Image.new("RGBA", (PW, PH), (0, 0, 0, 0))
     pd = ImageDraw.Draw(pat)
-    pf = 1.0 if opaque else 0.15                     # النقش أخفت فوق الفيديو
+    pf = 1.0 if opaque else 0.0                      # النقش أخفت فوق الفيديو
     cell = 150
     for j in range(-1, PH // cell + 2):
         for i in range(-1, PW // cell + 2):
@@ -388,11 +389,12 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     d = ImageDraw.Draw(deco)
     halo = Image.new("RGBA", (W, H), (0, 0, 0, 0))     # ظل محلي خلف الحروف فقط لوضوحها فوق فيديو شفّاف
     hd = ImageDraw.Draw(halo)
-    d.rounded_rectangle([20, 20, W - 20, H - 20], radius=44, outline=GOLD + (235,), width=3)
-    d.rounded_rectangle([38, 38, W - 38, H - 38], radius=34, outline=GOLD + (140,), width=2)
-    for quad, (cx, cy) in enumerate(((46, 46), (W - 46, 46), (W - 46, H - 46), (46, H - 46))):
-        _corner(d, cx, cy, quad)
-    _star(d, W / 2, H - 38, 16, fill=dark + (255,), outline=GOLD + (230,), width=2)     # نجمة منتصف الحد السفلي
+    if FRAME_ON or opaque:
+        d.rounded_rectangle([20, 20, W - 20, H - 20], radius=44, outline=GOLD + (235,), width=3)
+        d.rounded_rectangle([38, 38, W - 38, H - 38], radius=34, outline=GOLD + (140,), width=2)
+        for quad, (cx, cy) in enumerate(((46, 46), (W - 46, 46), (W - 46, H - 46), (46, H - 46))):
+            _corner(d, cx, cy, quad)
+        _star(d, W / 2, H - 38, 16, fill=dark + (255,), outline=GOLD + (230,), width=2)     # نجمة منتصف الحد السفلي
 
     def center(t, font, y, fill=GOLD):
         b = d.textbbox((0, 0), t, font=font, direction="rtl")
@@ -445,7 +447,7 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
     rw = d.textbbox((0, 0), rng, font=rf, direction="rtl")
     rw = rw[2] - rw[0]
     d.rounded_rectangle([W / 2 - rw / 2 - 64, 1486, W / 2 + rw / 2 + 64, 1580], radius=47,
-                        fill=dark + (150 if opaque else 85,), outline=GOLD + (210,), width=2)
+                        fill=dark + (150,), outline=GOLD + (210,), width=2)
     center(rng, rf, 1497)
     nf = ImageFont.truetype(head_font, 42)
     nw = center(f"تلاوة {reciter_name}", nf, 1610, fill=(238, 238, 232))
@@ -808,7 +810,7 @@ def build(st, slot, posts_dir):
     soft = (f"scale={W // 4}:{H // 4}:flags=bilinear,gblur=sigma={BG_BLUR}:steps=2,scale={W}:{H}:flags=bicubic,"
             if (bg is not None and BG_BLUR > 0) else "")
     fc = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},{soft}"
-          f"fps={FPS},eq=brightness={0.0 if bg else -0.08}:saturation=1.05,format=yuv420p{v0}"
+          f"fps={FPS},eq=brightness={0.0 if bg else -0.08}:saturation={1.0 if bg else 1.05},format=yuv420p{v0}"
           f"[2:v]{layer}[L2];[3:v]{layer}[L3];[4:v]{layer}[L4];"
           f"[v0][L2]overlay=0:0:format=yuv420[t0];"
           f"[t0][L3]overlay=x='-80+40*sin(t*0.4)':y='-80+40*cos(t*0.3)':format=yuv420[p0];"
