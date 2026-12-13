@@ -10,18 +10,19 @@
     "surah": 2,
     "ayah": 177,
     "cycle": 1,
-    "done": 68,
+    "done": 69,
     "skipped": 2,
     "skipped_list": [
       "2:61",
       "2:102"
-    ]
+    ],
+    "part": 1
   },
   "last_run": {
     "evening": "2026-12-12",
     "afternoon": "2026-12-12",
     "morning": "2026-12-12",
-    "night": "2026-12-12"
+    "night": "2026-12-13"
   },
   "qw_used": [
     "82:13:1",
@@ -151,6 +152,10 @@
     [
       "merged_final_part3.mp4",
       109.0
+    ],
+    [
+      "merged_final_part3.mp4",
+      630.0
     ]
   ]
 }
