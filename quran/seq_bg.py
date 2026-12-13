@@ -19,7 +19,7 @@ import subprocess
 import time
 
 import requests
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 def _repo_root():
@@ -37,13 +37,15 @@ NOTO = os.path.join(BASE, "assets", "NotoNaskhArabic-Bold.ttf")
 W, H, FPS = 1080, 1920, 30
 MAX_AUDIO = 56.0
 FADE = 0.35
+ENTRANCE = 0.8     # مدة الظهور التدريجي للوحة والزخارف والنص الأول فوق الفيديو (الفيديو نفسه نقي من أول إطار)
 GOLD = (226, 196, 128)
 GREEN_TOP, GREEN_BOT = (15, 66, 59), (8, 40, 38)
 # الضبابية تُحسب على نسخة بربع الدقة (sigma=4 ≈ 16 بكسل فعليًا). كلما زادت القيمة زادت الضبابية.
-BG_BLUR = float(os.environ.get("BG_BLUR", "4"))         # ضبابية فيديو الخلفية كله (0 للتعطيل)
+# لا توجد ضبابية للخلفية كلها: خارج الكتابة يظهر الفيديو بجودته الكاملة؛ الضبابية داخل لوحة الآيات فقط (GLASS_BLUR)
 GLASS_BLUR = float(os.environ.get("GLASS_BLUR", "12"))  # ضبابية إضافية خلف لوحة النص (GLASS=off للتعطيل)
 BG_TINT = int(os.environ.get("BG_TINT", "0"))     # صبغة خضراء فوق فيديو الخلفية (0 = شفاف تمامًا خارج الكتابة)
 PANEL_ALPHA = int(os.environ.get("PANEL_ALPHA", "150"))   # عتمة لوحة الآيات فوق الفيديو (0-255)؛ الأقل = أشفّ
+LAST_BG = None       # آخر فيديو خلفية استُعمل في build (None = خلفية خضراء ثابتة)
 FRAME_ON = os.environ.get("FRAME", "on").strip().lower() != "off"   # الإطار الذهبي الرفيع وزخارف الأركان
 GLASS_DARK = float(os.environ.get("GLASS_DARK", "0.30"))  # تعتيم الفيديو المموَّه خلف اللوحة (0-0.6)
 
@@ -320,6 +322,35 @@ def _diamond(d, cx, cy, r, fill):
     d.polygon([(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)], fill=fill)
 
 
+_GOLD_STOPS = ((0.0, (255, 243, 204)), (0.45, (238, 208, 134)), (1.0, (188, 142, 68)))   # فاتح → ذهبي → عتيق
+
+
+def _gold_gradient(w, h):
+    col = Image.new("RGB", (1, h))
+    px = col.load()
+    for yy in range(h):
+        t = yy / max(1, h - 1)
+        for (t0, c0), (t1, c1) in zip(_GOLD_STOPS, _GOLD_STOPS[1:]):
+            if t0 <= t <= t1:
+                k = (t - t0) / (t1 - t0)
+                px[0, yy] = tuple(int(c0[i] + (c1[i] - c0[i]) * k) for i in range(3))
+                break
+    return col.resize((w, h))
+
+
+def _gradient_text(img, text, font, x, y):
+    """نص بتدرّج ذهبي عمودي (لمعة في الأعلى وعمق في الأسفل) بدل اللون المسطّح."""
+    probe = ImageDraw.Draw(Image.new("L", (10, 10)))
+    b = probe.textbbox((0, 0), text, font=font, direction="rtl")
+    m = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(m).text((x, y), text, font=font, fill=255, direction="rtl")
+    y0, y1 = max(0, int(y + b[1]) - 6), min(H, int(y + b[3]) + 6)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    layer.paste(_gold_gradient(W, max(1, y1 - y0)), (0, y0))
+    layer.putalpha(m)
+    img.alpha_composite(layer)
+
+
 def _glow_text(img, text, font, y, color, blur=16, strength=0.8, shadow=True):
     """نص ذهبي بتوهج ناعم وظل خفيف، متمركز أفقيًا."""
     tmp = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
@@ -332,7 +363,10 @@ def _glow_text(img, text, font, y, color, blur=16, strength=0.8, shadow=True):
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ImageDraw.Draw(glow).text((x, y), text, font=font, fill=color + (int(255 * strength),), direction="rtl")
     img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(blur)))
-    ImageDraw.Draw(img).text((x, y), text, font=font, fill=color + (255,), direction="rtl")
+    if color == GOLD:
+        _gradient_text(img, text, font, x, y)
+    else:
+        ImageDraw.Draw(img).text((x, y), text, font=font, fill=color + (255,), direction="rtl")
     return b[2] - b[0]
 
 
@@ -345,16 +379,17 @@ def _corner(d, cx, cy, quad):
     _star(d, cx + sx * 30, cy + sy * 30, 11, fill=GOLD + (230,))
 
 
-def _panel_mask(tmp):
+def _panel_mask(tmp, panel=None):
     """قناع اللوحة (أبيض داخل المستطيل المدوَّر) لتطبيق الضبابية على الفيديو خلفها فقط."""
     m = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(m).rounded_rectangle(PANEL, radius=56, fill=255)
+    ImageDraw.Draw(m).rounded_rectangle(panel or PANEL, radius=56, fill=255)
     p = os.path.join(tmp, "panelmask.png")
     m.filter(ImageFilter.GaussianBlur(1.5)).save(p)
     return p
 
 
-def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
+def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
+    P = panel or PANEL                                  # مستطيل لوحة الرسم (قد يكون أصغر من منطقة النص الكاملة)
     """ثلاث طبقات: tint (الخلفية/الصبغة) + pattern (النقش المتحرك ببطء) + deco (الإطار والعناوين واللوحة والتذييل)."""
     quran_font, head_font = _fonts()
     dark = (6, 40, 34)
@@ -401,7 +436,10 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
         if not opaque:
             hd.text(((W - (b[2] - b[0])) / 2, y), t, font=font, fill=(0, 0, 0, 215), direction="rtl",
                     stroke_width=7, stroke_fill=(0, 0, 0, 215))
-        d.text(((W - (b[2] - b[0])) / 2, y), t, font=font, fill=fill, direction="rtl")
+        if fill == GOLD:
+            _gradient_text(deco, t, font, (W - (b[2] - b[0])) / 2, y)
+        else:
+            d.text(((W - (b[2] - b[0])) / 2, y), t, font=font, fill=fill, direction="rtl")
         return b[2] - b[0]
 
     # «القرآن الكريم» بين خطين بنقطة ومعين
@@ -433,13 +471,24 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp):
 
     # لوحة الآيات: ظل ناعم + تعبئة + حد مزدوج + نجوم الأركان
     sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(sh).rounded_rectangle([PANEL[0], PANEL[1] + 14, PANEL[2], PANEL[3] + 14], radius=56, fill=(0, 0, 0, 150 if opaque else 0))
+    ImageDraw.Draw(sh).rounded_rectangle([P[0], P[1] + 14, P[2], P[3] + 14], radius=56, fill=(0, 0, 0, 150 if opaque else 0))
     deco.alpha_composite(sh.filter(ImageFilter.GaussianBlur(24)))
     d = ImageDraw.Draw(deco)
-    d.rounded_rectangle(PANEL, radius=56, fill=dark + (PANEL_ALPHA if not opaque else 80,), outline=GOLD + (220,), width=3)
-    d.rounded_rectangle([PANEL[0] + 12, PANEL[1] + 12, PANEL[2] - 12, PANEL[3] - 12], radius=44,
+    d.rounded_rectangle(P, radius=56, fill=dark + (PANEL_ALPHA if not opaque else 80,), outline=GOLD + (220,), width=3)
+    if not opaque:                                      # لمعة زجاج ناعمة عند الحافة العليا فقط
+        gh = int(min(170, P[3] - P[1]))
+        ga = Image.linear_gradient("L").resize((P[2] - P[0], gh)).transpose(Image.FLIP_TOP_BOTTOM).point(lambda v: int(v * 34 / 255))
+        sa = Image.new("L", (W, H), 0)
+        sa.paste(ga, (P[0], P[1]))
+        clip = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(clip).rounded_rectangle(P, radius=56, fill=255)
+        sheen = Image.new("RGBA", (W, H), (255, 255, 255, 0))
+        sheen.putalpha(ImageChops.multiply(sa, clip))
+        deco.alpha_composite(sheen)
+        d = ImageDraw.Draw(deco)
+    d.rounded_rectangle([P[0] + 12, P[1] + 12, P[2] - 12, P[3] - 12], radius=44,
                         outline=GOLD + (80,), width=1)
-    for cx, cy in ((PANEL[0], PANEL[1]), (PANEL[2], PANEL[1]), (PANEL[0], PANEL[3]), (PANEL[2], PANEL[3])):
+    for cx, cy in ((P[0], P[1]), (P[2], P[1]), (P[0], P[3]), (P[2], P[3])):
         _star(d, cx, cy, 15, fill=dark + (255,), outline=GOLD + (240,), width=2)
 
     # التذييل: نطاق الآيات داخل كبسولة + اسم القارئ بين زخرفتين
@@ -589,7 +638,7 @@ def _word_times(boxes, starts, durs, offset=0.0):
     return boxes
 
 
-def _highlight_chain(boxes):
+def _highlight_chain(boxes, t_min=0.0):
     """سلسلة drawbox لخلفية ذهبية شفافة خلف الكلمة الجارية."""
     parts = []
     for bx in boxes:
@@ -598,8 +647,24 @@ def _highlight_chain(boxes):
         x, y = int(bx["x0"] - 8), int(bx["y"] + bx["size"] * 0.12)
         w, h = int(bx["x1"] - bx["x0"] + 16), int(bx["size"] * 1.15)
         parts.append(f"drawbox=x={x}:y={y}:w={w}:h={h}:color=0xE2C480@0.34:t=fill:"
-                     f"enable='between(t,{bx['t0']:.2f},{bx['t1']:.2f})'")
+                     f"enable='between(t,{max(bx['t0'], t_min):.2f},{max(bx['t1'], t_min):.2f})'")
     return ",".join(parts)
+
+
+def _fit_panel(pages, basmala_first, has_trans):
+    """لوحة الرسم/الزجاج تتبع أطول صفحة نصًّا بدل المستطيل الكامل الثابت، فتزداد المساحة الشفافة (PANEL_FIT=off للتعطيل)."""
+    if has_trans or os.environ.get("PANEL_FIT", "on").strip().lower() == "off":
+        return PANEL
+    d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    tallest = 0
+    for i, pg in enumerate(pages):
+        bm = basmala_first and i == 0
+        _f, lines, lh, _y, _ar = _layout(d, pg, bm, False)
+        tallest = max(tallest, lh * (len(lines) + (1 if bm else 0)))
+    full = PANEL[3] - PANEL[1]
+    h = int(min(full, max(tallest + 2 * 78, 420)))
+    cy = (PANEL[1] + PANEL[3]) / 2                       # نفس مركز كتلة النص في _layout
+    return (PANEL[0], int(cy - h / 2), PANEL[2], int(cy + h / 2))
 
 
 def _paginate(items, basmala_first, has_trans=False):
@@ -729,14 +794,15 @@ def build(st, slot, posts_dir):
     adur = _dur(audio)
 
     # الطبقة الثابتة + صفحات النص
+    global LAST_BG
     bg = _pick_background(rev, st.get("bg_last"))
+    LAST_BG = bg
     if long_part:
         rng = f"الآية {_ar(first)} — الجزء {_ar(part + 1)} من {_ar(nparts)}"
     elif first == last:
         rng = f"الآية {_ar(first)}"
     else:
         rng = f"الآيات {_ar(first)} – {_ar(last)}"
-    tint_png, pat_png, deco_png = _render_layers(splain, rname, rng, opaque=(bg is None), tmp=tmp)
 
     tr = None if long_part else _translation(sn)
     if tr and not _latin_font():
@@ -748,6 +814,10 @@ def build(st, slot, posts_dir):
         t += dur
     basmala_first = (first == 1 and sn not in (1, 9) and not (long_part and part > 0))
     pages = _paginate(items, basmala_first, bool(tr))
+    panel_rect = _fit_panel(pages, basmala_first, bool(tr)) if bg else PANEL      # الخلفية الخضراء الثابتة: لوحة كاملة كلاسيكية
+    if panel_rect != PANEL:
+        print(f"🪟 لوحة متكيّفة مع الكتابة: ارتفاع {panel_rect[3] - panel_rect[1]} من {PANEL[3] - PANEL[1]}")
+    tint_png, pat_png, deco_png = _render_layers(splain, rname, rng, opaque=(bg is None), tmp=tmp, panel=panel_rect)
     segs, hl = [], []
     highlight = os.environ.get("HIGHLIGHT", "").strip().lower() == "words"
     hl_off = float(os.environ.get("HIGHLIGHT_OFFSET", "0") or 0)
@@ -762,7 +832,8 @@ def build(st, slot, posts_dir):
         s_ = 0.0 if i == 0 else starts[pg[0][0]]
         segs.append([p, s_, None])
         hl.append(_highlight_chain(_word_times(_word_boxes(pg, basmala_first and i == 0, bool(ptrans)),
-                                               starts, durs, hl_off)) if highlight else "")
+                                               starts, durs, hl_off),
+                                    t_min=(ENTRANCE if bg else 0.0)) if highlight else "")
     for i in range(len(segs)):
         segs[i][2] = segs[i + 1][1] if i + 1 < len(segs) else adur + 1
 
@@ -786,35 +857,46 @@ def build(st, slot, posts_dir):
         print(f"🎞️  الخلفية: {os.path.relpath(bg, BASE)} (مدته {bdur / 60:.1f} د) من الثانية {start:.0f}")
         bg_in = ["-ss", f"{start:.2f}", "-stream_loop", "-1", "-i", bg]
     else:
-        print(f"ℹ️  لا فيديوهات في {BG_DIR} — الخلفية الخضراء الثابتة")
+        print(f"⚠️  لا توجد فيديوهات خلفية في {BG_DIR} — خلفية خضراء ثابتة (لا شفافية). تأكد من إصدار backgrounds وخطوة التنزيل.")
         bg_in = ["-f", "lavfi", "-i", f"color=c=black:s={W}x{H}:r={FPS}"]
 
     out = os.path.join(posts_dir, f"seq_{slot}_{sn}_{first}_{os.urandom(3).hex()}.mp4")
     # الطبقات الثابتة: إطار واحد يُخزَّن ويُكرَّر في الذاكرة (أسرع كثيرًا من -loop 1 الذي يفكّ PNG في كل إطار)
     layer = f"format=yuva420p,loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB)"
-    cmd = ["ffmpeg", "-y", *bg_in, "-i", audio, "-i", tint_png, "-i", pat_png, "-i", deco_png]
+    vmode = bg is not None                           # وضع فيديو الخلفية: الفيديو يمرّ كما هو خارج مناطق الكتابة
+    if vmode:                                        # لا صبغة ولا نقش: لا تُضاف طبقاتهما أصلًا (لا مجال لأي تأثير على الفيديو)
+        extra = ["-i", deco_png]
+        deco_i, page0 = 2, 3
+    else:
+        extra = ["-i", tint_png, "-i", pat_png, "-i", deco_png]
+        tint_i, pat_i, deco_i, page0 = 2, 3, 4, 5
+    cmd = ["ffmpeg", "-y", *bg_in, "-i", audio, *extra]
     for p, s_, e_ in segs:
         cmd += ["-i", p]
-    # زجاج ضبابي أسود خلف لوحة النص فوق فيديو الخلفية (ضبابية بدقة ربع الحجم لسرعة المعالجة)
-    glass = (bg is not None) and os.environ.get("GLASS", "on").strip().lower() != "off"
+    # زجاج ضبابي أسود خلف لوحة النص فقط (القناع = مستطيل اللوحة)؛ ما عداها لا يُمسّ
+    glass = vmode and os.environ.get("GLASS", "on").strip().lower() != "off"
     if glass:
-        mi = 5 + len(segs)
-        cmd += ["-i", _panel_mask(tmp)]
+        mi = page0 + len(segs)
+        cmd += ["-i", _panel_mask(tmp, panel_rect)]
         v0 = (f"[vg];[vg]split=2[va][vb];"
               f"[vb]scale={W // 4}:{H // 4}:flags=bilinear,gblur=sigma={GLASS_BLUR}:steps=2,"
               f"scale={W}:{H}:flags=bicubic,eq=brightness=-{GLASS_DARK}:saturation=0.85[vbb];"
               f"[{mi}:v]format=gray,loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB)[mk];"
-              f"[vbb][mk]alphamerge[vbm];[va][vbm]overlay=0:0:format=yuv420[v0];")
+              f"[vbb][mk]alphamerge,fade=t=in:st=0:d={ENTRANCE}:alpha=1[vbm];[va][vbm]overlay=0:0:format=yuv420[v0];")
     else:
         v0 = "[v0];"
-    soft = (f"scale={W // 4}:{H // 4}:flags=bilinear,gblur=sigma={BG_BLUR}:steps=2,scale={W}:{H}:flags=bicubic,"
-            if (bg is not None and BG_BLUR > 0) else "")
-    fc = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},{soft}"
-          f"fps={FPS},eq=brightness={0.0 if bg else -0.08}:saturation={1.0 if bg else 1.05},format=yuv420p{v0}"
-          f"[2:v]{layer}[L2];[3:v]{layer}[L3];[4:v]{layer}[L4];"
-          f"[v0][L2]overlay=0:0:format=yuv420[t0];"
-          f"[t0][L3]overlay=x='-80+40*sin(t*0.4)':y='-80+40*cos(t*0.3)':format=yuv420[p0];"
-          f"[p0][L4]overlay=0:0:format=yuv420[b0];")
+    # تحجيم عالي الجودة (lanczos) بلا أي معالجة لونية أو تعتيم على الفيديو في وضع الفيديو
+    vpre = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},fps={FPS}"
+    vpre += ",format=yuv420p" if vmode else ",eq=brightness=-0.08:saturation=1.05,format=yuv420p"
+    fc = vpre + v0
+    if vmode:
+        fc += (f"[{deco_i}:v]{layer},fade=t=in:st=0:d={ENTRANCE}:alpha=1[L{deco_i}];"
+               f"[v0][L{deco_i}]overlay=0:0:format=yuv420[b0];")
+    else:
+        fc += (f"[{tint_i}:v]{layer}[L{tint_i}];[{pat_i}:v]{layer}[L{pat_i}];[{deco_i}:v]{layer}[L{deco_i}];"
+               f"[v0][L{tint_i}]overlay=0:0:format=yuv420[t0];"
+               f"[t0][L{pat_i}]overlay=x='-80+40*sin(t*0.4)':y='-80+40*cos(t*0.3)':format=yuv420[p0];"
+               f"[p0][L{deco_i}]overlay=0:0:format=yuv420[b0];")
     src = "b0"
     hl_all = ",".join(h for h in hl if h)
     if hl_all:                                      # إبراز الكلمة يُرسم تحت النص
@@ -823,16 +905,21 @@ def build(st, slot, posts_dir):
     parts = []
     for i, (_, s_, e_) in enumerate(segs):          # صفحات النص متصلة زمنيًا: نضمّها في مسار واحد ثم نركّبها مرة واحدة
         seg = e_ - s_
-        fc += (f"[{i+5}:v]{layer},trim=duration={seg:.3f},"
-               f"fade=t=in:st=0:d={FADE}:alpha=1,"
+        fin = min(ENTRANCE, seg) if (vmode and i == 0) else FADE        # النص الأول يظهر مع اللوحة لا قبلها
+        fc += (f"[{page0 + i}:v]{layer},trim=duration={seg:.3f},"
+               f"fade=t=in:st=0:d={fin:.2f}:alpha=1,"
                f"fade=t=out:st={max(seg - FADE, 0):.2f}:d={FADE}:alpha=1,setpts=PTS-STARTPTS[o{i}];")
         parts.append(f"[o{i}]")
     fc += "".join(parts) + f"concat=n={len(segs)}:v=1:a=0[txt];"
     fc += f"[{src}][txt]overlay=0:0:format=yuv420[b{len(segs)}];"
-    fc += (f"[b{len(segs)}]fade=t=in:st=0:d=0.5,fade=t=out:st={max(adur - 0.6, 0):.2f}:d=0.6,format=yuv420p[vout];"
-           f"[1:a]afade=t=in:d=0.25,afade=t=out:st={max(adur - 0.6, 0):.2f}:d=0.6[aout]")
+    if vmode:                                        # بلا تلاشٍ أسود: الفيديو يظهر كما هو من أول إطار
+        fc += f"[b{len(segs)}]format=yuv420p[vout];"
+    else:
+        fc += f"[b{len(segs)}]fade=t=in:st=0:d=0.5,fade=t=out:st={max(adur - 0.6, 0):.2f}:d=0.6,format=yuv420p[vout];"
+    fc += f"[1:a]afade=t=in:d=0.25,afade=t=out:st={max(adur - 0.6, 0):.2f}:d=0.6[aout]"
+    preset, crf = ("medium", "16") if vmode else ("veryfast", "20")     # جودة أعلى لفيديو الخلفية
     cmd += ["-filter_complex", fc, "-map", "[vout]", "-map", "[aout]", "-t", f"{adur:.2f}",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
