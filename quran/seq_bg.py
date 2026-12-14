@@ -526,16 +526,166 @@ def _areas(has_trans):
     return (int(height * 0.70), height - int(height * 0.70)) if has_trans else (height, 0)
 
 
+JUSTIFY = os.environ.get("JUSTIFY", "on").strip().lower() != "off"          # محاذاة الأسطر للطرفين كالمصحف
+MARKER_STYLE = os.environ.get("MARKER", "rosette").strip().lower()          # rosette (وردة مرسومة) | text (﴿٥﴾ من الخط)
+
+
+def _tokens_of(items):
+    """رموز الصفحة: (رقم الآية، الكلمة أو رقم الآية للعلامة، هل هي علامة نهاية الآية)."""
+    toks = []
+    for n, t, mk in items:
+        toks += [(n, w, False) for w in _norm(t).split(" ") if w]
+        if mk:
+            toks.append((n, _ar(n), True))
+    return toks
+
+
+class _Metrics:
+    """قياسات الكلمات والمسافات لخط وحجم معيّنين (مصدر واحد للتقسيم والرسم وإبراز الكلمات)."""
+
+    def __init__(self, d, font):
+        self.d, self.font, self.size = d, font, font.size
+        self.sp = d.textlength(" ", font=font, direction="rtl") or font.size * 0.25
+        self.mw = font.size * 1.04 if MARKER_STYLE == "rosette" else None      # قطر وردة الآية
+        self.gm = font.size * 0.14                                              # المسافة بين الكلمة وعلامتها
+        self._c = {}
+
+    def w(self, tok):
+        n, word, is_m = tok
+        if is_m:
+            return self.mw if self.mw else self.d.textlength(f"﴿{word}﴾", font=self.font, direction="rtl")
+        if word not in self._c:
+            self._c[word] = self.d.textlength(word, font=self.font, direction="rtl")
+        return self._c[word]
+
+    def gap(self, nxt):
+        return self.gm if nxt[2] else self.sp
+
+
+def _units(toks):
+    """تُلصق علامة نهاية الآية بالكلمة التي قبلها فلا يفصل بينهما سطر جديد."""
+    units = []
+    for t in toks:
+        if t[2] and units:
+            units[-1].append(t)
+        else:
+            units.append([t])
+    return units
+
+
+def _unit_w(m, u):
+    return sum(m.w(t) for t in u) + sum(m.gap(t) for t in u[1:])
+
+
+def _greedy(m, units, max_w):
+    lines, cur, cw = [], [], 0.0
+    for u in units:
+        uw = _unit_w(m, u)
+        add = uw if not cur else m.sp + uw
+        if cur and cw + add > max_w:
+            lines.append(cur)
+            cur, cw = [u], uw
+        else:
+            cur.append(u)
+            cw += add
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _lines(d, items, font, width):
+    """أسطر متوازنة: نفس عدد الأسطر الجشع لكن بأقل عرض ممكن فلا تبقى كلمة يتيمة في آخر سطر."""
+    m = _Metrics(d, font)
+    units = _units(_tokens_of(items))
+    lines = _greedy(m, units, width)
+    n = len(lines)
+    if n >= 2:
+        lo, hi = width * 0.55, width
+        for _ in range(14):
+            mid = (lo + hi) / 2
+            if len(_greedy(m, units, mid)) <= n:
+                hi = mid
+            else:
+                lo = mid
+        lines = _greedy(m, units, hi)
+    return [[t for u in ln for t in u] for ln in lines]
+
+
+def _line_boxes(m, line, target):
+    """(x0, x1) لكل رمز في السطر بالترتيب المنطقي؛ إن أُعطي target تُوزَّع المسافات حتى يبلغ عرضه."""
+    ws = [m.w(t) for t in line]
+    gaps = [m.gap(t) for t in line[1:]]
+    natural = sum(ws) + sum(gaps)
+    extra = 0.0
+    nsp = sum(1 for t in line[1:] if not t[2])
+    if JUSTIFY and target and nsp and natural < target:
+        extra = min((target - natural) / nsp, m.sp * 1.3)
+    gaps = [g + (extra if not t[2] else 0.0) for g, t in zip(gaps, line[1:])]
+    right = (W + sum(ws) + sum(gaps)) / 2
+    out = []
+    for i, w in enumerate(ws):
+        out.append((right - w, right))
+        if i < len(gaps):
+            right = right - w - gaps[i]
+    return out
+
+
+def _place(m, lines):
+    nat = [sum(m.w(t) for t in ln) + sum(m.gap(t) for t in ln[1:]) for ln in lines]
+    target = max(nat[:-1]) if len(lines) > 1 else None
+    res = []
+    for i, ln in enumerate(lines):
+        tg = target
+        if i == len(lines) - 1 and (tg is None or nat[i] < 0.72 * tg):
+            tg = None                                   # آخر سطر قصير يبقى كما هو (كالمصحف)
+        res.append(_line_boxes(m, ln, tg))
+    return res
+
+
+_ROS_CACHE = {}
+
+
+def _rosette(num_txt, D, font_path):
+    """وردة نهاية الآية: حد ذهبي مفصّص، قلب داكن، حلقة داخلية، ورقم الآية بالهندية. تُرسم بدقة 4× ثم تُصغَّر."""
+    key = (num_txt, int(D), font_path)
+    if key in _ROS_CACHE:
+        return _ROS_CACHE[key]
+    S = 4
+    R = D * S / 2
+    side = int(2 * R + 6 * S)
+    c = side / 2
+    img = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    g = ImageDraw.Draw(img)
+
+    def lobed(rad, lobes=16, depth=0.085):
+        return [(c + rad * (1 + depth * math.cos(lobes * a)) * math.cos(a), c + rad * (1 + depth * math.cos(lobes * a)) * math.sin(a))
+                for a in (2 * math.pi * k / 720 for k in range(720))]
+
+    g.polygon(lobed(R * 0.92), fill=GOLD + (255,))
+    g.polygon(lobed(R * 0.80), fill=(6, 38, 32, 245))
+    g.ellipse([c - R * 0.60, c - R * 0.60, c + R * 0.60, c + R * 0.60], outline=GOLD + (210,), width=int(S * 1.3))
+    fsz = int(D * S * (0.55 if len(num_txt) <= 2 else 0.41))
+    g.text((c, c), num_txt, font=ImageFont.truetype(font_path, fsz), fill=GOLD + (255,), anchor="mm")
+    out = img.resize((int(D + 6), int(D + 6)), Image.LANCZOS)
+    _ROS_CACHE[key] = out
+    return out
+
+
+def _cy_off(d, font):
+    """إزاحة مركز جسم الحروف العمودي عن أعلى السطر (لمحاذاة الوردة مع الكلمات)."""
+    b = d.textbbox((0, 0), "الم", font=font, direction="rtl")
+    return (b[1] + b[3]) / 2
+
+
 def _layout(d, items, basmala, has_trans):
-    """تخطيط الصفحة: يرجع (font, lines, lh, y_أول_سطر، ar_h). نفسه يُستعمل للرسم ولمواضع الكلمات."""
+    """تخطيط الصفحة: يرجع (font, lines, lh, y_أول_سطر، ar_h). lines قوائم رموز؛ نفسه للرسم ولمواضع الكلمات."""
     quran_font, _ = _fonts()
-    body = _body(items)
     width = (PANEL[2] - PANEL[0]) - 2 * TEXT_PAD_X
     ar_h, _tr = _areas(has_trans)
     size = 84
     while True:
         font = ImageFont.truetype(quran_font, size)
-        lines = _wrap(d, body, font, width)
+        lines = _lines(d, items, font, width)
         lh = int(size * 1.78)
         total = lh * (len(lines) + (1 if basmala else 0))
         if total <= ar_h or size <= 36:
@@ -553,6 +703,7 @@ def _render_page(items, basmala, out, trans=None):
     width = (PANEL[2] - PANEL[0]) - 2 * TEXT_PAD_X
     _, tr_h = _areas(bool(trans))
     top = PANEL[1] + TEXT_PAD_Y
+    quran_font, _ = _fonts()
 
     def center(t, f, yy, fill, direction="rtl", stroke=1):
         b = d.textbbox((0, 0), t, font=f, direction=direction)
@@ -562,8 +713,16 @@ def _render_page(items, basmala, out, trans=None):
     if basmala:
         center(BASMALA, font, y, GOLD)
         y += lh
-    for ln in lines:
-        center(ln, font, y, (255, 255, 255))
+    m = _Metrics(d, font)
+    off = _cy_off(d, font)
+    for ln, boxes in zip(lines, _place(m, lines)):
+        for (n, word, is_m), (x0, x1) in zip(ln, boxes):
+            if is_m and m.mw:
+                ros = _rosette(word, m.mw, quran_font)
+                img.alpha_composite(ros, (int((x0 + x1) / 2 - ros.width / 2), int(y + off - ros.height / 2)))
+            else:
+                d.text((x0, y), f"﴿{word}﴾" if is_m else word, font=font, fill=(255, 255, 255), direction="rtl",
+                       stroke_width=1, stroke_fill=(0, 25, 20))
         y += lh
 
     if trans:                                            # الترجمة: خط لاتيني أصغر تحت فاصل ذهبي
@@ -591,33 +750,16 @@ def _render_page(items, basmala, out, trans=None):
 
 
 def _word_boxes(items, basmala, has_trans):
-    """مواضع كل كلمة في الصفحة (لإبراز الكلمة الجارية). يرجع قائمة قواميس: ayah, word, marker, x0, x1, y, size."""
+    """مواضع كل كلمة في الصفحة (لإبراز الكلمة الجارية) من نفس التخطيط الذي يُرسم به النص."""
     d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     font, lines, lh, y, _ = _layout(d, items, basmala, has_trans)
     if basmala:
         y += lh
-    tokens = []
-    for n, t, mk in items:
-        tokens += [(n, w, False) for w in _norm(t).split(" ")]
-        if mk:
-            tokens.append((n, f"﴿{_ar(n)}﴾", True))
-
-    def wid(txt):
-        if not txt:
-            return 0
-        b = d.textbbox((0, 0), txt, font=font, direction="rtl")
-        return b[2] - b[0]
-
-    boxes, ti = [], 0
-    for ln in lines:
-        toks = ln.split(" ")
-        lw = wid(ln)
-        right = (W - lw) / 2 + lw
-        for k, _w in enumerate(toks):
-            n, word, is_m = tokens[ti]
-            ti += 1
-            boxes.append({"ayah": n, "word": word, "marker": is_m, "y": y, "size": font.size,
-                          "x0": right - wid(" ".join(toks[:k + 1])), "x1": right - wid(" ".join(toks[:k]))})
+    m = _Metrics(d, font)
+    boxes = []
+    for ln, bx in zip(lines, _place(m, lines)):
+        for (n, word, is_m), (x0, x1) in zip(ln, bx):
+            boxes.append({"ayah": n, "word": word, "marker": is_m, "y": y, "size": font.size, "x0": x0, "x1": x1})
         y += lh
     return boxes
 
@@ -679,7 +821,7 @@ def _paginate(items, basmala_first, has_trans=False):
     for it in items:
         trial = cur + [it]
         limit = max_lines - (1 if (basmala_first and not pages) else 0)
-        if len(_wrap(probe, _body(trial), font, width)) <= limit:
+        if len(_lines(probe, trial, font, width)) <= limit:
             cur = trial
         else:
             if cur:
