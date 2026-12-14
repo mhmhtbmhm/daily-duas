@@ -113,6 +113,9 @@ jobs:
           FALLBACK_SEQ: ${{ vars.FALLBACK_SEQ }}
           # PANEL_FIT=off: لوحة الآيات بحجمها الكامل الثابت بدل أن تتكيّف مع طول الكتابة (التكيّف يزيد المساحة الشفافة)
           PANEL_FIT: ${{ vars.PANEL_FIT }}
+          # JUSTIFY=off: بلا محاذاة للطرفين | MARKER=text: علامة الآية رمز نصي بدل الوردة المرسومة
+          JUSTIFY: ${{ vars.JUSTIFY }}
+          MARKER: ${{ vars.MARKER }}
         run: |
           # ثلاث محاولات كاملة؛ publish.py آمن للإعادة (لا يتحرك مؤشر قبل النجاح، ويتخطى فترة نُشرت اليوم)
           for i in 1 2 3; do
