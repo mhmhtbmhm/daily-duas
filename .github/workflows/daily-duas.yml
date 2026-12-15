@@ -116,6 +116,12 @@ jobs:
           # JUSTIFY=off: بلا محاذاة للطرفين | MARKER=text: علامة الآية رمز نصي بدل الوردة المرسومة
           JUSTIFY: ${{ vars.JUSTIFY }}
           MARKER: ${{ vars.MARKER }}
+          # الخط والعناوين: TEXT_WEIGHT=regular|medium|bold (الافتراضي medium) | BANNER=off يلغي لوحة اسم السورة
+          TEXT_WEIGHT: ${{ vars.TEXT_WEIGHT }}
+          BANNER: ${{ vars.BANNER }}
+          # الوصف: CHANNEL_NAME اسم قناتك في دعوة الاشتراك | TITLE_EMOJI=off يزيل الرموز التعبيرية من العنوان والوصف
+          CHANNEL_NAME: ${{ vars.CHANNEL_NAME }}
+          TITLE_EMOJI: ${{ vars.TITLE_EMOJI }}
         run: |
           # ثلاث محاولات كاملة؛ publish.py آمن للإعادة (لا يتحرك مؤشر قبل النجاح، ويتخطى فترة نُشرت اليوم)
           for i in 1 2 3; do
