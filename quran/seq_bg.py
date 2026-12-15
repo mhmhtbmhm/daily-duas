@@ -129,7 +129,7 @@ def _pick(env_name, keywords, exclude=()):
 
 def _find_quran_font():
     """خط نص الآيات: QURAN_FONT ثم خط مصحفي في المستودع (Amiri Quran/Uthmanic/...) ثم أي خط عربي صالح."""
-    f = _pick("QURAN_FONT", ("uthmanic", "hafs", "qpc", "kfgq", "mushaf", "amiriquran", "quran", "amiri"))
+    f = _pick("QURAN_FONT", ("uthmanic", "hafs", "qpc", "kfgq", "mushaf", "amiriquran", "scheherazade", "quran", "amiri"))
     if f:
         return f
     f = _pick("QURAN_FONT", ("naskh", "noto", "arab", "kufi", "cairo", "tajawal", "scheherazade", "lateef"))
@@ -143,11 +143,17 @@ def _find_quran_font():
 
 def _find_head_font():
     """خط العناوين: HEAD_FONT ثم Noto Naskh Bold ثم أي خط عربي غامق/نسخ، وأخيرًا خط الآيات نفسه."""
-    f = _pick("HEAD_FONT", ("notonaskharabic-bold", "notonaskh", "noto", "naskh", "kufi", "cairo", "tajawal"))
+    f = _pick("HEAD_FONT", ("arefruqaa", "reemkufi", "amiri-bold", "amiribold", "notonaskharabic-bold", "notonaskh", "noto", "naskh", "kufi", "cairo", "tajawal"))
     return f or _find_quran_font()
 
 
 _FONT_CACHE = {}
+
+
+def _head_embolden():
+    """خط العناوين الخفيف (Regular) يُثخَّن بحبر إضافي 2px؛ أما الغامق أصلًا فلا."""
+    name = os.path.basename(_fonts()[1]).lower()
+    return 0 if any(k in name for k in ("bold", "black", "heavy", "semibold", "wght")) else 2
 
 
 def _fonts():
@@ -342,9 +348,10 @@ def _gradient_text(img, text, font, x, y):
     """نص بتدرّج ذهبي عمودي (لمعة في الأعلى وعمق في الأسفل) بدل اللون المسطّح."""
     probe = ImageDraw.Draw(Image.new("L", (10, 10)))
     b = probe.textbbox((0, 0), text, font=font, direction="rtl")
+    emb = _head_embolden()
     m = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(m).text((x, y), text, font=font, fill=255, direction="rtl")
-    y0, y1 = max(0, int(y + b[1]) - 6), min(H, int(y + b[3]) + 6)
+    ImageDraw.Draw(m).text((x, y), text, font=font, fill=255, direction="rtl", stroke_width=emb, stroke_fill=255)
+    y0, y1 = max(0, int(y + b[1]) - 6 - emb), min(H, int(y + b[3]) + 6 + emb)
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     layer.paste(_gold_gradient(W, max(1, y1 - y0)), (0, y0))
     layer.putalpha(m)
@@ -439,7 +446,9 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
         if fill == GOLD:
             _gradient_text(deco, t, font, (W - (b[2] - b[0])) / 2, y)
         else:
-            d.text(((W - (b[2] - b[0])) / 2, y), t, font=font, fill=fill, direction="rtl")
+            e1 = _head_embolden() // 2                   # تثخين بسيط للنص الأبيض مع الخط الخفيف
+            d.text(((W - (b[2] - b[0])) / 2, y), t, font=font, fill=fill, direction="rtl",
+                   stroke_width=e1, stroke_fill=fill)
         return b[2] - b[0]
 
     # «القرآن الكريم» بين خطين بنقطة ومعين
@@ -453,6 +462,23 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
         d.ellipse([x1 + sgn * 36 - 4, ly - 4, x1 + sgn * 36 + 4, ly + 4], fill=GOLD + (200,))
     # اسم السورة: توهج + ظل
     sfont = ImageFont.truetype(head_font, 124)
+    banner_bottom = None
+    if BANNER_ON:                                       # كرتوش كالمصحف: كبسولة بحدين ذهبيين ونجمتين عند الطرفين
+        sbb = d.textbbox((0, 0), f"سورة {surah_plain}", font=sfont, direction="rtl")
+        cyb = 272 + (sbb[1] + sbb[3]) / 2
+        bw = min(W - 250, max((sbb[2] - sbb[0]) + 240, 620))
+        bh = min(200, (sbb[3] - sbb[1]) + 70)
+        bx0, bx1, by0, by1 = W / 2 - bw / 2, W / 2 + bw / 2, cyb - bh / 2, cyb + bh / 2
+        cart = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        cd = ImageDraw.Draw(cart)
+        cd.rounded_rectangle([bx0, by0, bx1, by1], radius=bh / 2, fill=dark + (70 if opaque else 55,), outline=GOLD + (240,), width=3)
+        cd.rounded_rectangle([bx0 + 11, by0 + 11, bx1 - 11, by1 - 11], radius=bh / 2 - 11, outline=GOLD + (110,), width=1)
+        for cx in (bx0 - 34, bx1 + 34):
+            _star(cd, cx, cyb, 19, fill=dark + (255,), outline=GOLD + (255,), width=2)
+            _star(cd, cx, cyb, 7, fill=GOLD + (255,))
+        deco.alpha_composite(cart)
+        d = ImageDraw.Draw(deco)
+        banner_bottom = by1
     if not opaque:                                      # ظل محلي خلف اسم السورة فوق الفيديو
         sb = d.textbbox((0, 0), f"سورة {surah_plain}", font=sfont, direction="rtl")
         hd.text(((W - (sb[2] - sb[0])) / 2, 272), f"سورة {surah_plain}", font=sfont, fill=(0, 0, 0, 225),
@@ -460,14 +486,15 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
     _glow_text(deco, f"سورة {surah_plain}", sfont, 272, GOLD)
     d = ImageDraw.Draw(deco)
 
-    # فاصل زخرفي تحت اسم السورة
+    # فاصل زخرفي تحت اسم السورة (يُستغنى عنه حين توجد لوحة الاسم)
     fy = 452
-    for sgn in (-1, 1):
+    for sgn in ((-1, 1) if banner_bottom is None else ()):
         d.line([(W / 2 + sgn * 38, fy), (W / 2 + sgn * 330, fy)], fill=GOLD + (200,), width=2)
         d.ellipse([W / 2 + sgn * 345 - 5, fy - 5, W / 2 + sgn * 345 + 5, fy + 5], fill=GOLD + (230,))
         d.ellipse([W / 2 + sgn * 100 - 4, fy - 12, W / 2 + sgn * 100 + 4, fy - 4], fill=GOLD + (160,))
-    _star(d, W / 2, fy, 22, fill=dark + (255,), outline=GOLD + (255,), width=3)
-    _star(d, W / 2, fy, 8, fill=GOLD + (255,))
+    if banner_bottom is None:
+        _star(d, W / 2, fy, 22, fill=dark + (255,), outline=GOLD + (255,), width=3)
+        _star(d, W / 2, fy, 8, fill=GOLD + (255,))
 
     # لوحة الآيات: ظل ناعم + تعبئة + حد مزدوج + نجوم الأركان
     sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -526,6 +553,9 @@ def _areas(has_trans):
     return (int(height * 0.70), height - int(height * 0.70)) if has_trans else (height, 0)
 
 
+TEXT_COLOR = (252, 248, 236)                                                # أبيض عاجي دافئ بدل الأبيض الصرف
+TEXT_STROKE = {"regular": 0, "medium": 1, "bold": 2}.get(os.environ.get("TEXT_WEIGHT", "medium").strip().lower(), 1)
+BANNER_ON = os.environ.get("BANNER", "on").strip().lower() != "off"          # لوحة زخرفية لاسم السورة كالمصحف
 JUSTIFY = os.environ.get("JUSTIFY", "on").strip().lower() != "off"          # محاذاة الأسطر للطرفين كالمصحف
 MARKER_STYLE = os.environ.get("MARKER", "rosette").strip().lower()          # rosette (وردة مرسومة) | text (﴿٥﴾ من الخط)
 
@@ -707,9 +737,14 @@ def _render_page(items, basmala, out, trans=None):
 
     def center(t, f, yy, fill, direction="rtl", stroke=1):
         b = d.textbbox((0, 0), t, font=f, direction=direction)
-        d.text(((W - (b[2] - b[0])) / 2, yy), t, font=f, fill=fill, direction=direction,
-               stroke_width=stroke, stroke_fill=(0, 25, 20))
+        if fill == GOLD:
+            _gradient_text(img, t, f, (W - (b[2] - b[0])) / 2, yy)
+        else:
+            d.text(((W - (b[2] - b[0])) / 2, yy), t, font=f, fill=fill, direction=direction,
+                   stroke_width=stroke, stroke_fill=(0, 25, 20))
 
+    sh_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))     # ظل ناعم خلف الكلمات لعمق وقراءة أوضح
+    shd = ImageDraw.Draw(sh_layer)
     if basmala:
         center(BASMALA, font, y, GOLD)
         y += lh
@@ -721,8 +756,11 @@ def _render_page(items, basmala, out, trans=None):
                 ros = _rosette(word, m.mw, quran_font)
                 img.alpha_composite(ros, (int((x0 + x1) / 2 - ros.width / 2), int(y + off - ros.height / 2)))
             else:
-                d.text((x0, y), f"﴿{word}﴾" if is_m else word, font=font, fill=(255, 255, 255), direction="rtl",
-                       stroke_width=1, stroke_fill=(0, 25, 20))
+                txt = f"﴿{word}﴾" if is_m else word
+                shd.text((x0, y + 3), txt, font=font, fill=(0, 0, 0, 175), direction="rtl",
+                         stroke_width=TEXT_STROKE + 1, stroke_fill=(0, 0, 0, 175))
+                d.text((x0, y), txt, font=font, fill=TEXT_COLOR, direction="rtl",
+                       stroke_width=TEXT_STROKE, stroke_fill=TEXT_COLOR)
         y += lh
 
     if trans:                                            # الترجمة: خط لاتيني أصغر تحت فاصل ذهبي
@@ -746,6 +784,7 @@ def _render_page(items, basmala, out, trans=None):
             for ln in tl:
                 center(ln, tf, ty, (225, 235, 230), direction="ltr", stroke=0)
                 ty += tlh
+    img = Image.alpha_composite(sh_layer.filter(ImageFilter.GaussianBlur(3)), img)
     img.save(out)
 
 
@@ -862,6 +901,132 @@ def _pick_background(rev, last=None):
 def _ffmpeg_cut(src, s_, e_, dst):
     subprocess.run(["ffmpeg", "-y", "-ss", f"{s_:.3f}", "-to", f"{e_:.3f}", "-i", src,
                     "-c:a", "aac", "-b:a", "160k", dst], check=True, capture_output=True)
+
+
+# ---------------------------------------------------------------- العنوان والوصف والوسوم
+SURAH_NAMES = ["الفاتحة", "البقرة", "آل عمران", "النساء", "المائدة", "الأنعام", "الأعراف", "الأنفال", "التوبة", "يونس",
+               "هود", "يوسف", "الرعد", "إبراهيم", "الحجر", "النحل", "الإسراء", "الكهف", "مريم", "طه", "الأنبياء", "الحج",
+               "المؤمنون", "النور", "الفرقان", "الشعراء", "النمل", "القصص", "العنكبوت", "الروم", "لقمان", "السجدة",
+               "الأحزاب", "سبأ", "فاطر", "يس", "الصافات", "ص", "الزمر", "غافر", "فصلت", "الشورى", "الزخرف", "الدخان",
+               "الجاثية", "الأحقاف", "محمد", "الفتح", "الحجرات", "ق", "الذاريات", "الطور", "النجم", "القمر", "الرحمن",
+               "الواقعة", "الحديد", "المجادلة", "الحشر", "الممتحنة", "الصف", "الجمعة", "المنافقون", "التغابن", "الطلاق",
+               "التحريم", "الملك", "القلم", "الحاقة", "المعارج", "نوح", "الجن", "المزمل", "المدثر", "القيامة", "الإنسان",
+               "المرسلات", "النبأ", "النازعات", "عبس", "التكوير", "الانفطار", "المطففين", "الانشقاق", "البروج", "الطارق",
+               "الأعلى", "الغاشية", "الفجر", "البلد", "الشمس", "الليل", "الضحى", "الشرح", "التين", "العلق", "القدر",
+               "البينة", "الزلزلة", "العاديات", "القارعة", "التكاثر", "العصر", "الهمزة", "الفيل", "قريش", "الماعون",
+               "الكوثر", "الكافرون", "النصر", "المسد", "الإخلاص", "الفلق", "الناس"]
+# آيات معروفة بأسمائها (تُذكر في العنوان لتحسين البحث)
+FAMOUS = {(2, 255): "آية الكرسي", (2, 285): "خواتيم سورة البقرة", (2, 286): "خواتيم سورة البقرة",
+          (59, 22): "خواتيم سورة الحشر", (59, 23): "خواتيم سورة الحشر", (59, 24): "خواتيم سورة الحشر",
+          (24, 35): "آية النور"}
+RECITER_TAGS = {"sudais": ("السديس", "Abdul Rahman Al-Sudais"), "husary": ("الحصري", "Mahmoud Khalil Al-Husary"),
+                "minshawi": ("المنشاوي", "Muhammad Siddiq Al-Minshawi"), "alafasy": ("العفاسي", "Mishary Alafasy"),
+                "shuraym": ("الشريم", "Saud Al-Shuraim"), "maher": ("ماهر_المعيقلي", "Maher Al-Muaiqly"),
+                "ghamadi": ("الغامدي", "Saad Al-Ghamdi"), "baset": ("عبد_الباسط", "Abdul Basit Abdus Samad"),
+                "rifai": ("هاني_الرفاعي", "Hani Ar-Rifai"), "hudhaify": ("الحذيفي", "Ali Al-Hudhaify"),
+                "basfar": ("بصفر", "Abdullah Basfar"), "ajamy": ("العجمي", "Ahmed Al-Ajmi"),
+                "shatri": ("الشاطري", "Abu Bakr Al-Shatri")}
+
+
+def _cut(text, n):
+    """قصّ عند آخر مسافة قبل الحد (لا يقطع كلمة ولا وسمًا في المنتصف)."""
+    if len(text) <= n:
+        return text
+    t = text[:n - 1].rsplit(" ", 1)[0].rstrip(" |—-,،")
+    return t + "…"
+
+
+def _metadata(sn, splain, rev, count, first, last, long_part, part, nparts, items, rkey, rname, done, cycle,
+              nxt_surah, nxt_ayah):
+    emoji = os.environ.get("TITLE_EMOJI", "on").strip().lower() != "off"
+    em = (lambda e: e) if emoji else (lambda e: "")
+    channel = os.environ.get("CHANNEL_NAME", "").strip()
+    sheikh = f"الشيخ {rname}" if rkey in RECITERS else rname
+    rtag, rlatin = RECITER_TAGS.get(rkey, (rname.replace(" ", "_"), ""))
+
+    full = (not long_part) and first == 1 and last == count
+    if long_part:
+        where = f"الآية {_ar(first)} (الجزء {_ar(part + 1)} من {_ar(nparts)})"
+    elif full:
+        where = "كاملة"
+    elif first == last:
+        where = f"الآية {_ar(first)}"
+    else:
+        where = f"الآيات {_ar(first)}–{_ar(last)}"
+    famous = next((FAMOUS[(sn, a)] for a in range(first, last + 1) if (sn, a) in FAMOUS), "")
+
+    # ---- العنوان: قوالب تتناوب بحسب رقم الحلقة كي لا تتشابه العناوين
+    subj = f"سورة {splain} {where}" if full else f"سورة {splain} ({where})"
+    variants = [
+        f"{famous} | {subj} | {sheikh}" if famous else f"{subj} | تلاوة {sheikh} {em('🎧')}",
+        f"تلاوة خاشعة من سورة {splain} ({where}) — {sheikh}" if not full else f"سورة {splain} كاملة | تلاوة خاشعة — {sheikh}",
+        f"{sheikh} | {subj} | راحة وسكينة {em('🤍')}",
+        f"قرآن كريم | {subj} بصوت {sheikh}",
+    ]
+    title = _cut(variants[done % len(variants)].replace("  ", " ").strip(), 98)
+
+    # ---- مقتطف الافتتاح من الآية الأولى
+    words = (items[0][1] if items else "").split()
+    snippet = " ".join(words[:11]) + (" …" if len(words) > 11 else "")
+    hook = f"﴿ {snippet} ﴾" if snippet else ""
+
+    # ---- نص الآيات بلا قطع في منتصف آية
+    plain = _body(items)
+    if len(plain) > 3000:
+        plain = plain[:3000].rsplit("﴾", 1)[0] + "﴾ …"
+
+    kind = {"Meccan": "مكية", "Medinan": "مدنية"}.get(rev, "")
+    info = f"{('سورة ' + kind) if kind else 'سورة'} • {_ar(count)} آية"
+    g = _global_ayah(nxt_surah, nxt_ayah)
+    pct = ""
+    if g:
+        v = (g - 1) * 100 / 6236
+        pct = _ar(f"{v:.1f}".replace(".", "٫"))
+    nxt = ""
+    if 1 <= nxt_surah <= 114:
+        nxt = f"{SURAH_NAMES[nxt_surah - 1]} — الآية {_ar(nxt_ayah)}"
+        if long_part and part + 1 < nparts:
+            nxt = f"تتمة الآية {_ar(first)} (الجزء {_ar(part + 2)} من {_ar(nparts)})"
+
+    # ---- الوسوم
+    su = splain.replace(" ", "_")
+    tags_h = ["#القرآن_الكريم", f"#سورة_{su}", f"#{rtag}", "#تلاوة", "#قرآن", "#shorts", "#تلاوة_خاشعة", "#راحة_نفسية", "#quran"]
+    if famous:
+        tags_h.insert(2, "#" + famous.replace(" ", "_"))
+    tags_h = list(dict.fromkeys(tags_h))[:12]
+    cap_h = [h for h in tags_h if h != "#shorts"][:8] + ["#reels"]
+
+    seo = f"سورة {splain} {where} بصوت {sheikh} — تلاوة خاشعة هادئة بجودة عالية"
+    lines = [seo, hook, "",
+             f"{em('📖 ')}سورة {splain} — {where}",
+             f"{em('🎙️ ')}تلاوة {sheikh}",
+             f"{em('🕌 ')}{info}", "",
+             "نص الآيات:", plain, ""]
+    if nxt:
+        lines.append(f"{em('⏭️ ')}التالي إن شاء الله: {nxt}")
+    prog = f"{em('📈 ')}الحلقة {_ar(done)} — الختمة {_ar(cycle)}" + (f" — أُنجز {pct}٪ من المصحف" if pct else "")
+    lines += [prog,
+              f"{em('🔔 ')}" + (f"اشترك في {channel}" if channel else "اشترك في القناة") + " ليصلك الجزء التالي يوميًا.", "",
+              " ".join(tags_h)]
+    desc = "\n".join(l for i, l in enumerate(lines) if l or (i and lines[i - 1]))[:4900]
+
+    cap_lines = [hook, f"{em('📖 ')}سورة {splain} | {where}", f"{em('🎙️ ')}{sheikh}",
+                 f"{em('🔔 ')}تابعنا ليصلك الجزء التالي", "", " ".join(cap_h)]
+    caption = "\n".join(l for i, l in enumerate(cap_lines) if l or (i and cap_lines[i - 1]))
+
+    tags = ["قرآن", "القرآن الكريم", "تلاوة", "تلاوة قرآن", "quran", "quran recitation", "shorts",
+            f"سورة {splain}", splain, rname, sheikh]
+    if rlatin:
+        tags += [rlatin, f"{rlatin} quran"]
+    if famous:
+        tags.append(famous)
+    out, total = [], 0
+    for t in dict.fromkeys(tags):
+        if total + len(t) + 3 > 470:
+            break
+        out.append(t)
+        total += len(t) + 3
+    return title, desc, caption, out
 
 
 def build(st, slot, posts_dir):
@@ -1087,16 +1252,8 @@ def build(st, slot, posts_dir):
         os.remove(fn)
     os.rmdir(tmp)
 
-    # العنوان والوصف بصيغة فيديو السديس: «البقرة — الآيات ٩٨–١٠٠ | تلاوة عبد الرحمن السديس»
-    plain = _body(items)
-    rtag = "#" + rname.replace(" ", "_")
-    where = (f"الآية {_ar(first)} (الجزء {_ar(part + 1)}/{_ar(nparts)})" if long_part
-             else f"الآية {_ar(first)}" if first == last else f"الآيات {_ar(first)}–{_ar(last)}")
-    ep = f"الحلقة {_ar(cur['done'])} — ختمة {_ar(cycle_now)}"
-    title = f"{splain} — {where} | تلاوة {rname}"
-    desc = (f"{splain} — {where}\nتلاوة {rname}\n{ep}\n\n{plain[:3000]}\n\n"
-            f"#shorts #قرآن #تلاوة #القرآن_الكريم #{splain.replace(' ', '_')} {rtag}")
-    caption = (f"{splain} — {where}\nتلاوة {rname}\n{ep}\n\n"
-               f"#قرآن #تلاوة #القرآن_الكريم #{splain.replace(' ', '_')} {rtag}")
-    return Post(out, title, desc, caption, ["قرآن", "تلاوة", "shorts", splain, rname],
+    nxt_s, nxt_a = (sn, first) if (long_part and part + 1 < nparts) else (cur["surah"], cur["ayah"])
+    title, desc, caption, tags = _metadata(sn, splain, rev, count, first, last, long_part, part, nparts, items,
+                                           rkey, rname, cur["done"], cycle_now, nxt_s, nxt_a)
+    return Post(out, title, desc, caption, tags,
                 f"seqbg {slot} {sn}:{first}{'p' + str(part + 1) if long_part else '-' + str(last)}")
