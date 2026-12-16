@@ -8,22 +8,21 @@
   "index_audio": 30,
   "qseq": {
     "surah": 2,
-    "ayah": 196,
+    "ayah": 197,
     "cycle": 1,
-    "done": 81,
+    "done": 82,
     "skipped": 2,
     "skipped_list": [
       "2:61",
       "2:102"
     ],
-    "split": 2,
-    "part": 1
+    "split": 3
   },
   "last_run": {
     "evening": "2026-12-15",
     "afternoon": "2026-12-15",
     "morning": "2026-12-15",
-    "night": "2026-12-15"
+    "night": "2026-12-16"
   },
   "qw_used": [
     "82:13:1",
@@ -205,6 +204,10 @@
     [
       "merged_final_part3.mp4",
       858.7
+    ],
+    [
+      "merged_final_part3.mp4",
+      257.0
     ]
   ]
 }
