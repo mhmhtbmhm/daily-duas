@@ -8,9 +8,9 @@
   "index_audio": 30,
   "qseq": {
     "surah": 2,
-    "ayah": 220,
+    "ayah": 221,
     "cycle": 1,
-    "done": 93,
+    "done": 94,
     "skipped": 2,
     "skipped_list": [
       "2:61",
@@ -79,12 +79,8 @@
     "skipped": 0,
     "skipped_list": []
   },
-  "bg_last": "merged_final_part3.mp4",
+  "bg_last": "Design.sans.titre.mp4",
   "bg_recent": [
-    [
-      "merged_final_part3.mp4",
-      1011.4
-    ],
     [
       "merged_final_part3.mp4",
       388.2
@@ -240,6 +236,10 @@
     [
       "merged_final_part3.mp4",
       739.8
+    ],
+    [
+      "Design.sans.titre.mp4",
+      27.0
     ]
   ]
 }
