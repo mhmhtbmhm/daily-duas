@@ -8,9 +8,9 @@
   "index_audio": 30,
   "qseq": {
     "surah": 2,
-    "ayah": 247,
+    "ayah": 248,
     "cycle": 1,
-    "done": 111,
+    "done": 112,
     "skipped": 2,
     "skipped_list": [
       "2:61",
@@ -21,7 +21,7 @@
   "last_run": {
     "evening": "2026-12-22",
     "afternoon": "2026-12-22",
-    "morning": "2026-12-22",
+    "morning": "2026-12-23",
     "night": "2026-12-23"
   },
   "qw_used": [
@@ -79,12 +79,8 @@
     "skipped": 0,
     "skipped_list": []
   },
-  "bg_last": "Design.sans.titre.1.mp4",
+  "bg_last": "Design.sans.titre.mp4",
   "bg_recent": [
-    [
-      "merged_final_part3.mp4",
-      717.1
-    ],
     [
       "merged_final_part3.mp4",
       352.8
@@ -240,6 +236,10 @@
     [
       "Design.sans.titre.1.mp4",
       591.5
+    ],
+    [
+      "Design.sans.titre.mp4",
+      239.6
     ]
   ]
 }
