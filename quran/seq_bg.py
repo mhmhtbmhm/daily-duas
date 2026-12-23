@@ -344,11 +344,19 @@ def _gold_gradient(w, h):
     return col.resize((w, h))
 
 
-def _gradient_text(img, text, font, x, y):
+def _gradient_text(img, text, font, x, y, outline=None):
     """نص بتدرّج ذهبي عمودي (لمعة في الأعلى وعمق في الأسفل) بدل اللون المسطّح."""
     probe = ImageDraw.Draw(Image.new("L", (10, 10)))
     b = probe.textbbox((0, 0), text, font=font, direction="rtl")
     emb = _head_embolden()
+    outline = HEAD_OUTLINE if outline is None else outline
+    if outline:                                         # حد داكن صلب حول الحروف: يضمن القراءة فوق أي خلفية
+        om = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(om).text((x, y), text, font=font, fill=255, direction="rtl",
+                                stroke_width=emb + outline, stroke_fill=255)
+        ol = Image.new("RGBA", (W, H), OUTLINE + (0,))
+        ol.putalpha(om.point(lambda v: int(v * 0.95)))
+        img.alpha_composite(ol)
     m = Image.new("L", (W, H), 0)
     ImageDraw.Draw(m).text((x, y), text, font=font, fill=255, direction="rtl", stroke_width=emb, stroke_fill=255)
     y0, y1 = max(0, int(y + b[1]) - 6 - emb), min(H, int(y + b[3]) + 6 + emb)
@@ -395,11 +403,12 @@ def _panel_mask(tmp, panel=None):
     return p
 
 
-def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
+def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None, meta=""):
     P = panel or PANEL                                  # مستطيل لوحة الرسم (قد يكون أصغر من منطقة النص الكاملة)
     """ثلاث طبقات: tint (الخلفية/الصبغة) + pattern (النقش المتحرك ببطء) + deco (الإطار والعناوين واللوحة والتذييل)."""
     quran_font, head_font = _fonts()
     dark = (6, 40, 34)
+    fills = opaque or BACKDROP == "glass"                # هل تُرسم خلفيات (لوحة/كرتوش/كبسولة) خلف الكتابة؟
 
     # --- 1) الخلفية: تدرّج أخضر + توهج خلف الرأس + تعتيم الأطراف
     tint = _gradient(255 if opaque else BG_TINT)
@@ -447,8 +456,10 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
             _gradient_text(deco, t, font, (W - (b[2] - b[0])) / 2, y)
         else:
             e1 = _head_embolden() // 2                   # تثخين بسيط للنص الأبيض مع الخط الخفيف
-            d.text(((W - (b[2] - b[0])) / 2, y), t, font=font, fill=fill, direction="rtl",
-                   stroke_width=e1, stroke_fill=fill)
+            xx = (W - (b[2] - b[0])) / 2
+            d.text((xx, y), t, font=font, fill=OUTLINE + (255,), direction="rtl",       # حد داكن صلب
+                   stroke_width=4 + e1, stroke_fill=OUTLINE + (255,))
+            d.text((xx, y), t, font=font, fill=fill, direction="rtl", stroke_width=e1, stroke_fill=fill)
         return b[2] - b[0]
 
     # «القرآن الكريم» بين خطين بنقطة ومعين
@@ -467,11 +478,11 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
         sbb = d.textbbox((0, 0), f"سورة {surah_plain}", font=sfont, direction="rtl")
         cyb = 272 + (sbb[1] + sbb[3]) / 2
         bw = min(W - 250, max((sbb[2] - sbb[0]) + 240, 620))
-        bh = min(200, (sbb[3] - sbb[1]) + 70)
+        bh = min(190, (sbb[3] - sbb[1]) + 54)
         bx0, bx1, by0, by1 = W / 2 - bw / 2, W / 2 + bw / 2, cyb - bh / 2, cyb + bh / 2
         cart = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         cd = ImageDraw.Draw(cart)
-        cd.rounded_rectangle([bx0, by0, bx1, by1], radius=bh / 2, fill=dark + (70 if opaque else 55,), outline=GOLD + (240,), width=3)
+        cd.rounded_rectangle([bx0, by0, bx1, by1], radius=bh / 2, fill=(dark + ((70 if opaque else 55),)) if fills else None, outline=GOLD + (240,), width=3)
         cd.rounded_rectangle([bx0 + 11, by0 + 11, bx1 - 11, by1 - 11], radius=bh / 2 - 11, outline=GOLD + (110,), width=1)
         for cx in (bx0 - 34, bx1 + 34):
             _star(cd, cx, cyb, 19, fill=dark + (255,), outline=GOLD + (255,), width=2)
@@ -483,8 +494,19 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
         sb = d.textbbox((0, 0), f"سورة {surah_plain}", font=sfont, direction="rtl")
         hd.text(((W - (sb[2] - sb[0])) / 2, 272), f"سورة {surah_plain}", font=sfont, fill=(0, 0, 0, 225),
                 direction="rtl", stroke_width=10, stroke_fill=(0, 0, 0, 225))
-    _glow_text(deco, f"سورة {surah_plain}", sfont, 272, GOLD)
+    _glow_text(deco, f"سورة {surah_plain}", sfont, 272, GOLD, strength=(0.8 if opaque else 0.0))
     d = ImageDraw.Draw(deco)
+
+    if meta and META_ON:                                # «سورة مدنية • ٢٨٦ آية» بخط صغير هادئ إن اتسع المكان
+        mfont = ImageFont.truetype(head_font, 30)
+        mb = d.textbbox((0, 0), meta, font=mfont, direction="rtl")
+        my = (banner_bottom + 12) if banner_bottom is not None else 466
+        if my + (mb[3] - mb[1]) + 8 <= P[1]:
+            mx = (W - (mb[2] - mb[0])) / 2
+            if not opaque:
+                hd.text((mx, my), meta, font=mfont, fill=(0, 0, 0, 200), direction="rtl", stroke_width=5, stroke_fill=(0, 0, 0, 200))
+            d.text((mx, my), meta, font=mfont, fill=OUTLINE + (255,), direction="rtl", stroke_width=3, stroke_fill=OUTLINE + (255,))
+            d.text((mx, my), meta, font=mfont, fill=(236, 240, 232), direction="rtl")
 
     # فاصل زخرفي تحت اسم السورة (يُستغنى عنه حين توجد لوحة الاسم)
     fy = 452
@@ -501,8 +523,10 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
     ImageDraw.Draw(sh).rounded_rectangle([P[0], P[1] + 14, P[2], P[3] + 14], radius=56, fill=(0, 0, 0, 150 if opaque else 0))
     deco.alpha_composite(sh.filter(ImageFilter.GaussianBlur(24)))
     d = ImageDraw.Draw(deco)
-    d.rounded_rectangle(P, radius=56, fill=dark + (PANEL_ALPHA if not opaque else 80,), outline=GOLD + (220,), width=3)
-    if not opaque:                                      # لمعة زجاج ناعمة عند الحافة العليا فقط
+    if fills or PANEL_BORDER:                           # بلا تعبئة فوق الفيديو: حد رفيع فقط
+        d.rounded_rectangle(P, radius=56, fill=(dark + ((PANEL_ALPHA if not opaque else 80),)) if fills else None,
+                            outline=GOLD + (220,), width=3)
+    if not opaque and fills:                            # لمعة زجاج ناعمة عند الحافة العليا فقط
         gh = int(min(170, P[3] - P[1]))
         ga = Image.linear_gradient("L").resize((P[2] - P[0], gh)).transpose(Image.FLIP_TOP_BOTTOM).point(lambda v: int(v * 34 / 255))
         sa = Image.new("L", (W, H), 0)
@@ -513,17 +537,18 @@ def _render_layers(surah_plain, reciter_name, rng, opaque, tmp, panel=None):
         sheen.putalpha(ImageChops.multiply(sa, clip))
         deco.alpha_composite(sheen)
         d = ImageDraw.Draw(deco)
-    d.rounded_rectangle([P[0] + 12, P[1] + 12, P[2] - 12, P[3] - 12], radius=44,
-                        outline=GOLD + (80,), width=1)
-    for cx, cy in ((P[0], P[1]), (P[2], P[1]), (P[0], P[3]), (P[2], P[3])):
-        _star(d, cx, cy, 15, fill=dark + (255,), outline=GOLD + (240,), width=2)
+    if fills or PANEL_BORDER:
+        d.rounded_rectangle([P[0] + 12, P[1] + 12, P[2] - 12, P[3] - 12], radius=44,
+                            outline=GOLD + (80,), width=1)
+        for cx, cy in ((P[0], P[1]), (P[2], P[1]), (P[0], P[3]), (P[2], P[3])):
+            _star(d, cx, cy, 15, fill=dark + (255,), outline=GOLD + (240,), width=2)
 
     # التذييل: نطاق الآيات داخل كبسولة + اسم القارئ بين زخرفتين
     rf = ImageFont.truetype(head_font, 54)
     rw = d.textbbox((0, 0), rng, font=rf, direction="rtl")
     rw = rw[2] - rw[0]
     d.rounded_rectangle([W / 2 - rw / 2 - 64, 1486, W / 2 + rw / 2 + 64, 1580], radius=47,
-                        fill=dark + (150,), outline=GOLD + (210,), width=2)
+                        fill=(dark + (150,)) if fills else None, outline=GOLD + (210,), width=2)
     center(rng, rf, 1497)
     nf = ImageFont.truetype(head_font, 42)
     nw = center(f"تلاوة {reciter_name}", nf, 1610, fill=(238, 238, 232))
@@ -554,7 +579,14 @@ def _areas(has_trans):
 
 
 TEXT_COLOR = (252, 248, 236)                                                # أبيض عاجي دافئ بدل الأبيض الصرف
-TEXT_STROKE = {"regular": 0, "medium": 1, "bold": 2}.get(os.environ.get("TEXT_WEIGHT", "medium").strip().lower(), 1)
+TEXT_STROKE = {"regular": 0, "medium": 1, "bold": 2}.get(os.environ.get("TEXT_WEIGHT", "bold").strip().lower(), 1)
+BACKDROP = os.environ.get("BACKDROP", "none").strip().lower()                # none: الفيديو وحده خلف الكتابة | glass: زجاج ضبابي أسود خلف اللوحة
+PANEL_BORDER = os.environ.get("PANEL_BORDER", "on").strip().lower() != "off"  # حد ذهبي رفيع حول الكتابة (خطّ فقط، ولا شيء خلفها)
+OUTLINE = (3, 12, 10)                                                         # لون الحد الداكن حول الحروف
+HEAD_OUTLINE = 4                                                              # سماكة الحد حول العناوين الذهبية (px)
+DIM_COLOR = (158, 158, 150)                                                  # لون الآيات غير الجارية عند التركيز
+FOCUS_ON = os.environ.get("FOCUS", "on").strip().lower() != "off"            # تركيز على الآية الجارية بتخفيت الباقيات
+META_ON = os.environ.get("META_LINE", "on").strip().lower() != "off"         # سطر «مكية • عدد الآيات» تحت اسم السورة
 BANNER_ON = os.environ.get("BANNER", "on").strip().lower() != "off"          # لوحة زخرفية لاسم السورة كالمصحف
 JUSTIFY = os.environ.get("JUSTIFY", "on").strip().lower() != "off"          # محاذاة الأسطر للطرفين كالمصحف
 MARKER_STYLE = os.environ.get("MARKER", "rosette").strip().lower()          # rosette (وردة مرسومة) | text (﴿٥﴾ من الخط)
@@ -682,7 +714,7 @@ def _rosette(num_txt, D, font_path):
         return _ROS_CACHE[key]
     S = 4
     R = D * S / 2
-    side = int(2 * R + 6 * S)
+    side = int(2 * R + 10 * S)
     c = side / 2
     img = Image.new("RGBA", (side, side), (0, 0, 0, 0))
     g = ImageDraw.Draw(img)
@@ -691,12 +723,13 @@ def _rosette(num_txt, D, font_path):
         return [(c + rad * (1 + depth * math.cos(lobes * a)) * math.cos(a), c + rad * (1 + depth * math.cos(lobes * a)) * math.sin(a))
                 for a in (2 * math.pi * k / 720 for k in range(720))]
 
+    g.polygon(lobed(R * 1.0), fill=OUTLINE + (235,))         # حد داكن خارجي لتبرز فوق أي خلفية
     g.polygon(lobed(R * 0.92), fill=GOLD + (255,))
     g.polygon(lobed(R * 0.80), fill=(6, 38, 32, 245))
     g.ellipse([c - R * 0.60, c - R * 0.60, c + R * 0.60, c + R * 0.60], outline=GOLD + (210,), width=int(S * 1.3))
     fsz = int(D * S * (0.55 if len(num_txt) <= 2 else 0.41))
     g.text((c, c), num_txt, font=ImageFont.truetype(font_path, fsz), fill=GOLD + (255,), anchor="mm")
-    out = img.resize((int(D + 6), int(D + 6)), Image.LANCZOS)
+    out = img.resize((int(side / S), int(side / S)), Image.LANCZOS)
     _ROS_CACHE[key] = out
     return out
 
@@ -725,8 +758,8 @@ def _layout(d, items, basmala, has_trans):
     return font, lines, lh, y, ar_h
 
 
-def _render_page(items, basmala, out, trans=None):
-    """صفحة نص واحدة (شفافة) فوق اللوحة. trans = نص الترجمة أو None."""
+def _render_page(items, basmala, out, trans=None, active=None):
+    """صفحة نص واحدة (شفافة) فوق اللوحة. trans = نص الترجمة أو None. active = رقم الآية الجارية (الباقيات تُخفَّت)."""
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     font, lines, lh, y, ar_h = _layout(d, items, basmala, bool(trans))
@@ -737,11 +770,12 @@ def _render_page(items, basmala, out, trans=None):
 
     def center(t, f, yy, fill, direction="rtl", stroke=1):
         b = d.textbbox((0, 0), t, font=f, direction=direction)
+        xx = (W - (b[2] - b[0])) / 2
         if fill == GOLD:
-            _gradient_text(img, t, f, (W - (b[2] - b[0])) / 2, yy)
+            _gradient_text(img, t, f, xx, yy)
         else:
-            d.text(((W - (b[2] - b[0])) / 2, yy), t, font=f, fill=fill, direction=direction,
-                   stroke_width=stroke, stroke_fill=(0, 25, 20))
+            d.text((xx, yy), t, font=f, fill=OUTLINE + (255,), direction=direction, stroke_width=4, stroke_fill=OUTLINE + (255,))
+            d.text((xx, yy), t, font=f, fill=fill, direction=direction)
 
     sh_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))     # ظل ناعم خلف الكلمات لعمق وقراءة أوضح
     shd = ImageDraw.Draw(sh_layer)
@@ -750,18 +784,25 @@ def _render_page(items, basmala, out, trans=None):
         y += lh
     m = _Metrics(d, font)
     off = _cy_off(d, font)
+    ow = max(3, int(font.size * 0.04)) + TEXT_STROKE        # حد داكن ~3px خارج الحرف: يضمن القراءة دون أن يطغى على خطوطه الرفيعة
+    todo = []
     for ln, boxes in zip(lines, _place(m, lines)):
         for (n, word, is_m), (x0, x1) in zip(ln, boxes):
             if is_m and m.mw:
                 ros = _rosette(word, m.mw, quran_font)
                 img.alpha_composite(ros, (int((x0 + x1) / 2 - ros.width / 2), int(y + off - ros.height / 2)))
             else:
-                txt = f"﴿{word}﴾" if is_m else word
-                shd.text((x0, y + 3), txt, font=font, fill=(0, 0, 0, 175), direction="rtl",
-                         stroke_width=TEXT_STROKE + 1, stroke_fill=(0, 0, 0, 175))
-                d.text((x0, y), txt, font=font, fill=TEXT_COLOR, direction="rtl",
-                       stroke_width=TEXT_STROKE, stroke_fill=TEXT_COLOR)
+                todo.append((x0, y, f"﴿{word}﴾" if is_m else word,
+                             TEXT_COLOR if (active is None or n == active) else DIM_COLOR))
         y += lh
+    for x0, yy, txt, col in todo:                       # ظل ناعم واسع (يخفف الخلفيات المزدحمة)
+        shd.text((x0, yy + 2), txt, font=font, fill=(0, 0, 0, 120), direction="rtl",
+                 stroke_width=ow + 1, stroke_fill=(0, 0, 0, 120))
+    for x0, yy, txt, col in todo:                       # الحد الداكن الصلب لكل الكلمات أولًا
+        d.text((x0, yy), txt, font=font, fill=OUTLINE + (255,), direction="rtl",
+               stroke_width=ow, stroke_fill=OUTLINE + (255,))
+    for x0, yy, txt, col in todo:                       # ثم حشو الحروف فوقها
+        d.text((x0, yy), txt, font=font, fill=col, direction="rtl", stroke_width=TEXT_STROKE, stroke_fill=col)
 
     if trans:                                            # الترجمة: خط لاتيني أصغر تحت فاصل ذهبي
         lf_path = _latin_font()
@@ -784,7 +825,7 @@ def _render_page(items, basmala, out, trans=None):
             for ln in tl:
                 center(ln, tf, ty, (225, 235, 230), direction="ltr", stroke=0)
                 ty += tlh
-    img = Image.alpha_composite(sh_layer.filter(ImageFilter.GaussianBlur(3)), img)
+    img = Image.alpha_composite(sh_layer.filter(ImageFilter.GaussianBlur(4)), img)
     img.save(out)
 
 
@@ -820,15 +861,23 @@ def _word_times(boxes, starts, durs, offset=0.0):
 
 
 def _highlight_chain(boxes, t_min=0.0):
-    """سلسلة drawbox لخلفية ذهبية شفافة خلف الكلمة الجارية."""
+    """مؤشر الكلمة الجارية. افتراضيًا خط ذهبي تحتها (بحدّ داكن) فلا يظهر شيء خلف الكتابة؛
+    ومع BACKDROP=glass مستطيل ذهبي شفاف خلفها كما كان."""
     parts = []
     for bx in boxes:
         if bx["marker"] or "t0" not in bx:
             continue
-        x, y = int(bx["x0"] - 8), int(bx["y"] + bx["size"] * 0.12)
-        w, h = int(bx["x1"] - bx["x0"] + 16), int(bx["size"] * 1.15)
-        parts.append(f"drawbox=x={x}:y={y}:w={w}:h={h}:color=0xE2C480@0.34:t=fill:"
-                     f"enable='between(t,{max(bx['t0'], t_min):.2f},{max(bx['t1'], t_min):.2f})'")
+        en = f"enable='between(t,{max(bx['t0'], t_min):.2f},{max(bx['t1'], t_min):.2f})'"
+        if BACKDROP == "glass":
+            x, y = int(bx["x0"] - 8), int(bx["y"] + bx["size"] * 0.12)
+            w, h = int(bx["x1"] - bx["x0"] + 16), int(bx["size"] * 1.15)
+            parts.append(f"drawbox=x={x}:y={y}:w={w}:h={h}:color=0xE2C480@0.34:t=fill:{en}")
+        else:
+            x, w = int(bx["x0"] - 2), int(bx["x1"] - bx["x0"] + 4)
+            y = int(bx["y"] + bx["size"] * 1.22)
+            th = max(5, int(bx["size"] * 0.07))
+            parts.append(f"drawbox=x={x - 3}:y={y - 3}:w={w + 6}:h={th + 6}:color=0x030C0A@0.92:t=fill:{en}")   # حد داكن
+            parts.append(f"drawbox=x={x}:y={y}:w={w}:h={th}:color=0xF0D890@1.0:t=fill:{en}")                    # الخط الذهبي
     return ",".join(parts)
 
 
@@ -946,7 +995,7 @@ def _metadata(sn, splain, rev, count, first, last, long_part, part, nparts, item
 
     full = (not long_part) and first == 1 and last == count
     if long_part:
-        where = f"الآية {_ar(first)} (الجزء {_ar(part + 1)} من {_ar(nparts)})"
+        where = f"الآية {_ar(first)} — الجزء {_ar(part + 1)} من {_ar(nparts)}"
     elif full:
         where = "كاملة"
     elif first == last:
@@ -1124,7 +1173,9 @@ def build(st, slot, posts_dir):
     panel_rect = _fit_panel(pages, basmala_first, bool(tr)) if bg else PANEL      # الخلفية الخضراء الثابتة: لوحة كاملة كلاسيكية
     if panel_rect != PANEL:
         print(f"🪟 لوحة متكيّفة مع الكتابة: ارتفاع {panel_rect[3] - panel_rect[1]} من {PANEL[3] - PANEL[1]}")
-    tint_png, pat_png, deco_png = _render_layers(splain, rname, rng, opaque=(bg is None), tmp=tmp, panel=panel_rect)
+    kind = {"Meccan": "مكية", "Medinan": "مدنية"}.get(rev, "")
+    meta_line = f"سورة {kind} • {_ar(count)} آية" if kind else ""
+    tint_png, pat_png, deco_png = _render_layers(splain, rname, rng, opaque=(bg is None), tmp=tmp, panel=panel_rect, meta=meta_line)
     segs, hl = [], []
     highlight = os.environ.get("HIGHLIGHT", "").strip().lower() == "words"
     hl_off = float(os.environ.get("HIGHLIGHT_OFFSET", "0") or 0)
@@ -1135,14 +1186,22 @@ def build(st, slot, posts_dir):
         if tr:
             nums = [n for n, _, _ in pg]
             ptrans = tr.get(nums[0], "") if len(nums) == 1 else " ".join(f"({n}) {tr.get(n, '')}" for n in nums)
-        _render_page(pg, basmala_first and i == 0, p, ptrans)
+        nums = [n for n, _, _ in pg]
         s_ = 0.0 if i == 0 else starts[pg[0][0]]
-        segs.append([p, s_, None])
+        e_pg = adur + 1 if i + 1 >= len(pages) else starts[pages[i + 1][0][0]]
+        if FOCUS_ON and len(nums) > 1:                  # نسخة من الصفحة لكل آية: الجارية بالعاجي والباقيات مخفّتة
+            for j, n in enumerate(nums):
+                pj = os.path.join(tmp, f"page{i}_{j}.png")
+                _render_page(pg, basmala_first and i == 0, pj, ptrans, active=n)
+                sj = s_ if j == 0 else starts[n]
+                ej = e_pg if j == len(nums) - 1 else starts[nums[j + 1]]
+                segs.append([pj, sj, ej, j == 0, j == len(nums) - 1])
+        else:
+            _render_page(pg, basmala_first and i == 0, p, ptrans)
+            segs.append([p, s_, e_pg, True, True])
         hl.append(_highlight_chain(_word_times(_word_boxes(pg, basmala_first and i == 0, bool(ptrans)),
                                                starts, durs, hl_off),
                                     t_min=(ENTRANCE if bg else 0.0)) if highlight else "")
-    for i in range(len(segs)):
-        segs[i][2] = segs[i + 1][1] if i + 1 < len(segs) else adur + 1
 
     # فيديو الخلفية العشوائي (أو خلفية خضراء ثابتة كما في فيديو السديس)
     if bg:
@@ -1178,10 +1237,10 @@ def build(st, slot, posts_dir):
         extra = ["-i", tint_png, "-i", pat_png, "-i", deco_png]
         tint_i, pat_i, deco_i, page0 = 2, 3, 4, 5
     cmd = ["ffmpeg", "-y", *bg_in, "-i", audio, *extra]
-    for p, s_, e_ in segs:
+    for p, *_rest in segs:
         cmd += ["-i", p]
     # زجاج ضبابي أسود خلف لوحة النص فقط (القناع = مستطيل اللوحة)؛ ما عداها لا يُمسّ
-    glass = vmode and os.environ.get("GLASS", "on").strip().lower() != "off"
+    glass = vmode and BACKDROP == "glass" and os.environ.get("GLASS", "on").strip().lower() != "off"
     if glass:
         mi = page0 + len(segs)
         cmd += ["-i", _panel_mask(tmp, panel_rect)]
@@ -1210,12 +1269,12 @@ def build(st, slot, posts_dir):
         fc += f"[b0]{hl_all}[hb];"
         src = "hb"
     parts = []
-    for i, (_, s_, e_) in enumerate(segs):          # صفحات النص متصلة زمنيًا: نضمّها في مسار واحد ثم نركّبها مرة واحدة
+    for i, (_, s_, e_, f_in, f_out) in enumerate(segs):   # مقاطع النص متصلة زمنيًا: نضمّها في مسار واحد ثم نركّبها مرة واحدة
         seg = e_ - s_
         fin = min(ENTRANCE, seg) if (vmode and i == 0) else FADE        # النص الأول يظهر مع اللوحة لا قبلها
-        fc += (f"[{page0 + i}:v]{layer},trim=duration={seg:.3f},"
-               f"fade=t=in:st=0:d={fin:.2f}:alpha=1,"
-               f"fade=t=out:st={max(seg - FADE, 0):.2f}:d={FADE}:alpha=1,setpts=PTS-STARTPTS[o{i}];")
+        eff = (f"fade=t=in:st=0:d={fin:.2f}:alpha=1," if f_in else "") + \
+              (f"fade=t=out:st={max(seg - FADE, 0):.2f}:d={FADE}:alpha=1," if f_out else "")
+        fc += f"[{page0 + i}:v]{layer},trim=duration={seg:.3f},{eff}setpts=PTS-STARTPTS[o{i}];"
         parts.append(f"[o{i}]")
     fc += "".join(parts) + f"concat=n={len(segs)}:v=1:a=0[txt];"
     fc += f"[{src}][txt]overlay=0:0:format=yuv420[b{len(segs)}];"
