@@ -10,16 +10,17 @@
     "surah": 2,
     "ayah": 249,
     "cycle": 1,
-    "done": 113,
+    "done": 114,
     "skipped": 2,
     "skipped_list": [
       "2:61",
       "2:102"
     ],
-    "split": 4
+    "split": 4,
+    "part": 1
   },
   "last_run": {
-    "evening": "2026-12-22",
+    "evening": "2026-12-23",
     "afternoon": "2026-12-23",
     "morning": "2026-12-23",
     "night": "2026-12-23"
@@ -79,12 +80,8 @@
     "skipped": 0,
     "skipped_list": []
   },
-  "bg_last": "merged_final_part3.mp4",
+  "bg_last": "Design.sans.titre.mp4",
   "bg_recent": [
-    [
-      "merged_final_part3.mp4",
-      864.1
-    ],
     [
       "merged_final_part3.mp4",
       105.9
@@ -240,6 +237,10 @@
     [
       "merged_final_part3.mp4",
       39.2
+    ],
+    [
+      "Design.sans.titre.mp4",
+      828.9
     ]
   ]
 }
