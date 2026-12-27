@@ -35,21 +35,21 @@ BG_DIR = os.path.join(BASE, "backgrounds")
 NOTO = os.path.join(BASE, "assets", "NotoNaskhArabic-Bold.ttf")
 
 W, H, FPS = 1080, 1920, 30
-MAX_AUDIO = float(os.environ.get("MAX_SECONDS", "58"))   # أقصى مدة صوت للفيديو (يبقى هامش ثانية تحت 59)
+MAX_AUDIO = float((os.environ.get("MAX_SECONDS") or "58"))   # أقصى مدة صوت للفيديو (يبقى هامش ثانية تحت 59)
 PAD_PER_AYAH = 0.03          # حشو ترميز الصوت عند ضمّ كل ملف آية (ثانية) يُحسب ضمن السقف
-LONG_AYAH = os.environ.get("LONG_AYAH", "skip").strip().lower()   # skip (الافتراضي): آية أطول من الحد تُتخطّى ولا تُقطع | split: تُقسَّم إلى أجزاء
+LONG_AYAH = (os.environ.get("LONG_AYAH") or "skip").strip().lower()   # skip (الافتراضي): آية أطول من الحد تُتخطّى ولا تُقطع | split: تُقسَّم إلى أجزاء
 FADE = 0.35
 ENTRANCE = 0.8     # مدة الظهور التدريجي للوحة والزخارف والنص الأول فوق الفيديو (الفيديو نفسه نقي من أول إطار)
 GOLD = (226, 196, 128)
 GREEN_TOP, GREEN_BOT = (15, 66, 59), (8, 40, 38)
 # الضبابية تُحسب على نسخة بربع الدقة (sigma=4 ≈ 16 بكسل فعليًا). كلما زادت القيمة زادت الضبابية.
 # لا توجد ضبابية للخلفية كلها: خارج الكتابة يظهر الفيديو بجودته الكاملة؛ الضبابية داخل لوحة الآيات فقط (GLASS_BLUR)
-GLASS_BLUR = float(os.environ.get("GLASS_BLUR", "12"))  # ضبابية إضافية خلف لوحة النص (GLASS=off للتعطيل)
-BG_TINT = int(os.environ.get("BG_TINT", "0"))     # صبغة خضراء فوق فيديو الخلفية (0 = شفاف تمامًا خارج الكتابة)
-PANEL_ALPHA = int(os.environ.get("PANEL_ALPHA", "150"))   # عتمة لوحة الآيات فوق الفيديو (0-255)؛ الأقل = أشفّ
+GLASS_BLUR = float((os.environ.get("GLASS_BLUR") or "12"))  # ضبابية إضافية خلف لوحة النص (GLASS=off للتعطيل)
+BG_TINT = int((os.environ.get("BG_TINT") or "0"))     # صبغة خضراء فوق فيديو الخلفية (0 = شفاف تمامًا خارج الكتابة)
+PANEL_ALPHA = int((os.environ.get("PANEL_ALPHA") or "150"))   # عتمة لوحة الآيات فوق الفيديو (0-255)؛ الأقل = أشفّ
 LAST_BG = None       # آخر فيديو خلفية استُعمل في build (None = خلفية خضراء ثابتة)
 FRAME_ON = os.environ.get("FRAME", "on").strip().lower() != "off"   # الإطار الذهبي الرفيع وزخارف الأركان
-GLASS_DARK = float(os.environ.get("GLASS_DARK", "0.30"))  # تعتيم الفيديو المموَّه خلف اللوحة (0-0.6)
+GLASS_DARK = float((os.environ.get("GLASS_DARK") or "0.30"))  # تعتيم الفيديو المموَّه خلف اللوحة (0-0.6)
 
 # مجلدات القراء في everyayah.com
 RECITERS = {
@@ -581,8 +581,8 @@ def _areas(has_trans):
 
 
 TEXT_COLOR = (252, 248, 236)                                                # أبيض عاجي دافئ بدل الأبيض الصرف
-TEXT_STROKE = {"regular": 0, "medium": 1, "bold": 2}.get(os.environ.get("TEXT_WEIGHT", "bold").strip().lower(), 1)
-BACKDROP = os.environ.get("BACKDROP", "none").strip().lower()                # none: الفيديو وحده خلف الكتابة | glass: زجاج ضبابي أسود خلف اللوحة
+TEXT_STROKE = {"regular": 0, "medium": 1, "bold": 2}.get((os.environ.get("TEXT_WEIGHT") or "bold").strip().lower(), 1)
+BACKDROP = (os.environ.get("BACKDROP") or "none").strip().lower()                # none: الفيديو وحده خلف الكتابة | glass: زجاج ضبابي أسود خلف اللوحة
 PANEL_BORDER = os.environ.get("PANEL_BORDER", "on").strip().lower() != "off"  # حد ذهبي رفيع حول الكتابة (خطّ فقط، ولا شيء خلفها)
 OUTLINE = (3, 12, 10)                                                         # لون الحد الداكن حول الحروف
 HEAD_OUTLINE = 4                                                              # سماكة الحد حول العناوين الذهبية (px)
@@ -591,7 +591,7 @@ FOCUS_ON = os.environ.get("FOCUS", "on").strip().lower() != "off"            # �
 META_ON = os.environ.get("META_LINE", "on").strip().lower() != "off"         # سطر «مكية • عدد الآيات» تحت اسم السورة
 BANNER_ON = os.environ.get("BANNER", "on").strip().lower() != "off"          # لوحة زخرفية لاسم السورة كالمصحف
 JUSTIFY = os.environ.get("JUSTIFY", "on").strip().lower() != "off"          # محاذاة الأسطر للطرفين كالمصحف
-MARKER_STYLE = os.environ.get("MARKER", "rosette").strip().lower()          # rosette (وردة مرسومة) | text (﴿٥﴾ من الخط)
+MARKER_STYLE = (os.environ.get("MARKER") or "rosette").strip().lower()          # rosette (وردة مرسومة) | text (﴿٥﴾ من الخط)
 
 
 def _tokens_of(items):
