@@ -614,7 +614,7 @@ def build_with_fallback(state, slot, duas):
     # قرآن فقط: لا دعاء احتياطي. بدلًا منه نعيد محاولة بناء المسار نفسه مرة ثانية.
     if QURAN_ONLY:
         sudais = (os.environ.get(f"{slot.upper()}_RECITER", "").strip().lower() or "sudais") == "sudais"
-        use_seq = primary == "bgseq" and sudais and os.environ.get("FALLBACK_SEQ", "").strip().lower() != "off"
+        use_seq = primary == "bgseq" and sudais and os.environ.get("FALLBACK_SEQ", "").strip().lower() == "on"
         order = [primary, "seq" if use_seq else primary]
     else:
         order = [primary] + ([] if primary == "dua" else ["dua"])
@@ -625,6 +625,13 @@ def build_with_fallback(state, slot, duas):
         try:
             print(f"🛠️  بناء ({mode}) للفترة {slot}")
             post = BUILDERS[mode](st, slot, duas)
+            if mode == "bgseq" and os.environ.get("FALLBACK_SEQ", "").strip().lower() != "on":
+                try:
+                    from quran import seq_bg as _sb
+                except ImportError:
+                    import seq_bg as _sb
+                if getattr(_sb, "LAST_BG", 1) is None:       # لا فيديو خلفية: لا ننشر خلفية خضراء
+                    raise RuntimeError("لا توجد فيديوهات في backgrounds/ — أُلغي النشر حفاظًا على الشفافية")
             dur = assert_short(post.video)
             vol, sd = quality_check(post.video)
             print(f"✅ الفيديو جاهز: {post.video} ({dur:.1f}ث، صوت {vol} dB، تباين {sd:.0f})")
