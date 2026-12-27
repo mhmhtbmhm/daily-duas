@@ -385,15 +385,33 @@ def wait_for_ig_container_ready(creation_id, retries=20, delay=5):
     return False
 
 
-def post_to_instagram(video_url, caption):
-    """نشر Reel على Instagram عبر media_type=REELS."""
+def _cover_offset_ms(path):
+    """موضع إطار الغلاف (ملّي ثانية): بعد اكتمال ظهور التصميم (الإطار الأول نقي بلا نص). يرجع None إن تعذّر القياس."""
+    try:
+        dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of",
+                                    "default=noprint_wrappers=1:nokey=1", path],
+                                   capture_output=True, text=True, check=True).stdout.strip())
+        return int(max(0.0, min(2.0, dur / 2)) * 1000)
+    except Exception:                                            # noqa: BLE001
+        return None
+
+
+def post_to_instagram(video_url, caption, thumb_ms=None):
+    """نشر Reel على Instagram عبر media_type=REELS. thumb_ms: إطار الغلاف (إن رفضه الـAPI نعيد المحاولة بلا غلاف مخصّص)."""
     create_url = f"{GRAPH_BASE}/{IG_USER_ID}/media"
-    resp = requests.post(create_url, data={
+    payload = {
         "media_type": "REELS",
         "video_url": video_url,
         "caption": caption,
         "access_token": FB_PAGE_TOKEN,
-    })
+    }
+    if thumb_ms:
+        payload["thumb_offset"] = int(thumb_ms)
+    resp = requests.post(create_url, data=payload)
+    if not resp.ok and thumb_ms:
+        _log_response_error("Instagram /media مع thumb_offset — نعيد المحاولة بلا غلاف مخصّص", resp)
+        payload.pop("thumb_offset", None)
+        resp = requests.post(create_url, data=payload)
     if not resp.ok:
         _log_response_error("Instagram /media (create REELS container)", resp)
     resp.raise_for_status()
@@ -427,7 +445,7 @@ def post_to_youtube(post):
     from youtube_upload import upload_short
     kw = {"tags": post.tags}
     params = inspect.signature(upload_short).parameters         # نمرّر فقط ما يدعمه youtube_upload.py الحالي
-    for k, v in (("privacy", os.environ.get("PRIVACY", "public")), ("language", "ar"), ("audio_language", "ar"),
+    for k, v in (("privacy", os.environ.get("PRIVACY", "public")), ("language", os.environ.get("LAST_META_LANG", "ar")), ("audio_language", "ar"),
                  ("made_for_kids", False)):
         if k in params:
             kw[k] = v
@@ -603,6 +621,7 @@ def build_with_fallback(state, slot, duas):
     errors = []
     for mode in order:
         st = copy.deepcopy(state)
+        os.environ["LAST_META_LANG"] = "ar"                       # لغة العنوان/الوصف (يضبطها مولّد الميتاداتا عند النجاح)
         try:
             print(f"🛠️  بناء ({mode}) للفترة {slot}")
             post = BUILDERS[mode](st, slot, duas)
@@ -662,7 +681,7 @@ def publish_everywhere(post):
             results["facebook"] = False
         if video_url:
             try:
-                r = retry(lambda: post_to_instagram(video_url, post.caption), 3, 30, "Instagram")
+                r = retry(lambda: post_to_instagram(video_url, post.caption, _cover_offset_ms(post.video)), 3, 30, "Instagram")
                 print("✅ Instagram:", r)
                 results["instagram"] = True
             except Exception as e:                               # noqa: BLE001
