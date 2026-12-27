@@ -35,7 +35,9 @@ BG_DIR = os.path.join(BASE, "backgrounds")
 NOTO = os.path.join(BASE, "assets", "NotoNaskhArabic-Bold.ttf")
 
 W, H, FPS = 1080, 1920, 30
-MAX_AUDIO = 56.0
+MAX_AUDIO = float(os.environ.get("MAX_SECONDS", "58"))   # أقصى مدة صوت للفيديو (يبقى هامش ثانية تحت 59)
+PAD_PER_AYAH = 0.03          # حشو ترميز الصوت عند ضمّ كل ملف آية (ثانية) يُحسب ضمن السقف
+LONG_AYAH = os.environ.get("LONG_AYAH", "skip").strip().lower()   # skip (الافتراضي): آية أطول من الحد تُتخطّى ولا تُقطع | split: تُقسَّم إلى أجزاء
 FADE = 0.35
 ENTRANCE = 0.8     # مدة الظهور التدريجي للوحة والزخارف والنص الأول فوق الفيديو (الفيديو نفسه نقي من أول إطار)
 GOLD = (226, 196, 128)
@@ -985,8 +987,206 @@ def _cut(text, n):
     return t + "…"
 
 
+# ---------------------------------------------------------------- لغات العنوان والوصف (الآيات بالعربية دائمًا)
+SURAH_LAT = ["Al-Fatihah", "Al-Baqarah", "Ali 'Imran", "An-Nisa'", "Al-Ma'idah", "Al-An'am", "Al-A'raf", "Al-Anfal", "At-Tawbah",
+             "Yunus", "Hud", "Yusuf", "Ar-Ra'd", "Ibrahim", "Al-Hijr", "An-Nahl", "Al-Isra'", "Al-Kahf", "Maryam", "Ta-Ha",
+             "Al-Anbiya'", "Al-Hajj", "Al-Mu'minun", "An-Nur", "Al-Furqan", "Ash-Shu'ara'", "An-Naml", "Al-Qasas", "Al-'Ankabut",
+             "Ar-Rum", "Luqman", "As-Sajdah", "Al-Ahzab", "Saba'", "Fatir", "Ya-Sin", "As-Saffat", "Sad", "Az-Zumar", "Ghafir",
+             "Fussilat", "Ash-Shura", "Az-Zukhruf", "Ad-Dukhan", "Al-Jathiyah", "Al-Ahqaf", "Muhammad", "Al-Fath", "Al-Hujurat",
+             "Qaf", "Adh-Dhariyat", "At-Tur", "An-Najm", "Al-Qamar", "Ar-Rahman", "Al-Waqi'ah", "Al-Hadid", "Al-Mujadilah",
+             "Al-Hashr", "Al-Mumtahanah", "As-Saff", "Al-Jumu'ah", "Al-Munafiqun", "At-Taghabun", "At-Talaq", "At-Tahrim",
+             "Al-Mulk", "Al-Qalam", "Al-Haqqah", "Al-Ma'arij", "Nuh", "Al-Jinn", "Al-Muzzammil", "Al-Muddaththir", "Al-Qiyamah",
+             "Al-Insan", "Al-Mursalat", "An-Naba'", "An-Nazi'at", "'Abasa", "At-Takwir", "Al-Infitar", "Al-Mutaffifin",
+             "Al-Inshiqaq", "Al-Buruj", "At-Tariq", "Al-A'la", "Al-Ghashiyah", "Al-Fajr", "Al-Balad", "Ash-Shams", "Al-Layl",
+             "Ad-Duha", "Ash-Sharh", "At-Tin", "Al-'Alaq", "Al-Qadr", "Al-Bayyinah", "Az-Zalzalah", "Al-'Adiyat", "Al-Qari'ah",
+             "At-Takathur", "Al-'Asr", "Al-Humazah", "Al-Fil", "Quraysh", "Al-Ma'un", "Al-Kawthar", "Al-Kafirun", "An-Nasr",
+             "Al-Masad", "Al-Ikhlas", "Al-Falaq", "An-Nas"]
+# اسم لاتيني ووسم لاتيني لكل قارئ (للغات غير العربية)
+RECITER_LAT = {"sudais": ("Abdul Rahman Al-Sudais", "Sudais"), "husary": ("Mahmoud Khalil Al-Husary", "Husary"),
+               "minshawi": ("Muhammad Siddiq Al-Minshawi", "Minshawi"), "alafasy": ("Mishary Alafasy", "Alafasy"),
+               "shuraym": ("Saud Al-Shuraim", "Shuraim"), "maher": ("Maher Al-Muaiqly", "MaherAlMuaiqly"),
+               "ghamadi": ("Saad Al-Ghamdi", "SaadAlGhamdi"), "baset": ("Abdul Basit Abdus Samad", "AbdulBasit"),
+               "rifai": ("Hani Ar-Rifai", "HaniRifai"), "hudhaify": ("Ali Al-Hudhaify", "Hudhaify"),
+               "basfar": ("Abdullah Basfar", "Basfar"), "ajamy": ("Ahmed Al-Ajmi", "AhmedAlAjmi"),
+               "shatri": ("Abu Bakr Al-Shatri", "AlShatri")}
+FAMOUS_LAT = {"آية الكرسي": "Ayat al-Kursi", "خواتيم سورة البقرة": "Khawatim Surat al-Baqarah",
+              "خواتيم سورة الحشر": "Khawatim Surat al-Hashr", "آية النور": "Ayat an-Nur"}
+# العناوين: {S} السورة، {W} نطاق الآيات، {SH} الشيخ، {REC} «تلاوة ...»، {e1}/{e2} رموز تعبيرية
+LANG = {
+    "en": dict(surah="Surah {lat} ({ar})", v_range="Verses {a}–{b}", v_one="Verse {a}", full="Complete", part="Part {p} of {n}",
+               rec="Recitation by {sh}", sh="Sheikh {name}", meccan="Meccan", medinan="Medinan", info="{kind} Surah • {n} verses",
+               text_hdr="Verses (Arabic text):", nxt="Next, God willing: {nx}", cont="Continuation of verse {a} (part {p} of {n})",
+               prog="Episode {ep} — Khatm {cy} — {pct}% of the Quran completed", cta="Subscribe for the next part every day.",
+               cta_ch="Subscribe to {ch} for the next part every day.", dec=".",
+               seo="{S} {W}. {REC} — a calm, heartfelt Quran recitation in high quality",
+               titles=["{S} | {W} | {REC} {e1}", "Beautiful Quran Recitation — {S} ({W}) — {SH}", "{SH} | {S} ({W}) | Peaceful Quran {e2}"],
+               tags=["#Quran", "#QuranRecitation", "#IslamicReminder"], ytags=["Quran recitation", "beautiful Quran recitation", "relaxing Quran"]),
+    "fr": dict(surah="Sourate {lat} ({ar})", v_range="Versets {a}–{b}", v_one="Verset {a}", full="complète", part="Partie {p} sur {n}",
+               rec="Récitation du {sh}", sh="Cheikh {name}", meccan="mecquoise", medinan="médinoise", info="Sourate {kind} • {n} versets",
+               text_hdr="Versets (texte arabe) :", nxt="Prochain, si Dieu le veut : {nx}", cont="Suite du verset {a} (partie {p} sur {n})",
+               prog="Épisode {ep} — Khatm {cy} — {pct} % du Coran accompli", cta="Abonnez-vous pour la suite, chaque jour.",
+               cta_ch="Abonnez-vous à {ch} pour la suite, chaque jour.", dec=",",
+               seo="{S} {W}. {REC} — une belle récitation du Coran, apaisante, en haute qualité",
+               titles=["{S} | {W} | {REC} {e1}", "Belle récitation du Coran — {S} ({W}) — {SH}", "{SH} | {S} ({W}) | Coran apaisant {e2}"],
+               tags=["#Coran", "#RécitationDuCoran", "#RappelIslamique"], ytags=["récitation du Coran", "Coran apaisant", "Coran"]),
+    "es": dict(surah="Sura {lat} ({ar})", v_range="Aleyas {a}–{b}", v_one="Aleya {a}", full="completa", part="Parte {p} de {n}",
+               rec="Recitación de {sh}", sh="Sheij {name}", meccan="mequinense", medinan="medinense", info="Sura {kind} • {n} aleyas",
+               text_hdr="Aleyas (texto árabe):", nxt="A continuación, si Dios quiere: {nx}", cont="Continuación de la aleya {a} (parte {p} de {n})",
+               prog="Episodio {ep} — Jatma {cy} — {pct} % del Corán completado", cta="Suscríbete para recibir la siguiente parte cada día.",
+               cta_ch="Suscríbete a {ch} para recibir la siguiente parte cada día.", dec=",",
+               seo="{S} {W}. {REC} — una recitación del Corán serena y emotiva, en alta calidad",
+               titles=["{S} | {W} | {REC} {e1}", "Hermosa recitación del Corán — {S} ({W}) — {SH}", "{SH} | {S} ({W}) | Corán relajante {e2}"],
+               tags=["#Corán", "#RecitaciónDelCorán", "#RecordatorioIslámico"], ytags=["recitación del Corán", "Corán relajante", "Corán"]),
+    "tr": dict(surah="{lat} Suresi ({ar})", v_range="{a}–{b}. âyetler", v_one="{a}. âyet", full="tamamı", part="{p}. bölüm / {n}",
+               rec="{sh} tilaveti", sh="Şeyh {name}", meccan="Mekki", medinan="Medeni", info="{kind} sure • {n} âyet",
+               text_hdr="Âyetler (Arapça metin):", nxt="Sıradaki, inşallah: {nx}", cont="{a}. âyetin devamı ({p}. bölüm / {n})",
+               prog="Bölüm {ep} — Hatim {cy} — Kur'an'ın %{pct}'i tamamlandı", cta="Sıradaki bölüm için abone olun.",
+               cta_ch="{ch} kanalına abone olun, sıradaki bölüm her gün sizinle.", dec=",",
+               seo="{S} {W}. {REC} — huzur veren, etkileyici bir Kur'an tilaveti, yüksek kalitede",
+               titles=["{S} | {W} | {REC} {e1}", "Huzur veren Kur'an tilaveti — {S} ({W}) — {SH}", "{SH} | {S} ({W}) | Dinlendirici Kur'an {e2}"],
+               tags=["#KuranıKerim", "#KuranTilaveti", "#Hatim"], ytags=["Kuran tilaveti", "Kuran dinle", "huzur veren Kuran"]),
+    "id": dict(surah="Surah {lat} ({ar})", v_range="Ayat {a}–{b}", v_one="Ayat {a}", full="lengkap", part="Bagian {p} dari {n}",
+               rec="Murottal {sh}", sh="Syekh {name}", meccan="Makkiyah", medinan="Madaniyah", info="Surah {kind} • {n} ayat",
+               text_hdr="Teks ayat (Arab):", nxt="Selanjutnya, insya Allah: {nx}", cont="Lanjutan ayat {a} (bagian {p} dari {n})",
+               prog="Episode {ep} — Khatam {cy} — {pct}% Al-Qur'an telah selesai", cta="Subscribe untuk bagian berikutnya setiap hari.",
+               cta_ch="Subscribe {ch} untuk bagian berikutnya setiap hari.", dec=",",
+               seo="{S} {W}. {REC} — murottal Al-Qur'an yang menenangkan hati, kualitas tinggi",
+               titles=["{S} | {W} | {REC} {e1}", "Murottal Al-Qur'an Merdu — {S} ({W}) — {SH}", "{SH} | {S} ({W}) | Al-Qur'an Penenang Hati {e2}"],
+               tags=["#AlQuran", "#MurottalQuran", "#NasihatIslam"], ytags=["murottal Al-Quran", "Al-Quran merdu", "tilawah Al-Quran"]),
+    "ur": dict(surah="سورۃ {ars} ({lat})", v_range="آیات {a}–{b}", v_one="آیت {a}", full="مکمل", part="حصہ {p} از {n}",
+               rec="تلاوت: {sh}", sh="شیخ {name}", meccan="مکی", medinan="مدنی", info="{kind} سورت • {n} آیات",
+               text_hdr="آیات (عربی متن):", nxt="اگلی تلاوت، ان شاء اللہ: {nx}", cont="آیت {a} کا اگلا حصہ ({p} از {n})",
+               prog="قسط {ep} — ختم {cy} — قرآن کا {pct}٪ مکمل", cta="اگلا حصہ روزانہ سننے کے لیے سبسکرائب کریں۔",
+               cta_ch="{ch} کو سبسکرائب کریں تاکہ اگلا حصہ روزانہ ملے۔", dec=".",
+               seo="{S} {W}۔ {REC} — پُرسکون اور دل کو چھو لینے والی تلاوتِ قرآن، اعلیٰ معیار میں",
+               titles=["{S} | {W} | {REC} {e1}", "دل کو سکون دینے والی تلاوتِ قرآن — {S} ({W}) — {SH}", "{SH} | {S} ({W}) | سکونِ قرآن {e2}"],
+               tags=["#تلاوت_قرآن", "#قرآن_پاک", "#Quran"], ytags=["تلاوت قرآن", "قرآن پاک", "خوبصورت تلاوت"]),
+    "de": dict(surah="Sure {lat} ({ar})", v_range="Verse {a}–{b}", v_one="Vers {a}", full="vollständig", part="Teil {p} von {n}",
+               rec="Rezitation von {sh}", sh="Scheich {name}", meccan="mekkanische", medinan="medinensische", info="{kind} Sure • {n} Verse",
+               text_hdr="Verse (arabischer Text):", nxt="Als Nächstes, so Gott will: {nx}", cont="Fortsetzung von Vers {a} (Teil {p} von {n})",
+               prog="Folge {ep} — Khatm {cy} — {pct} % des Korans abgeschlossen", cta="Abonniere für den nächsten Teil – jeden Tag.",
+               cta_ch="Abonniere {ch} für den nächsten Teil – jeden Tag.", dec=",",
+               seo="{S} {W}. {REC} — eine ruhige, berührende Koranrezitation in hoher Qualität",
+               titles=["{S} | {W} | {REC} {e1}", "Schöne Koranrezitation — {S} ({W}) — {SH}", "{SH} | {S} ({W}) | Beruhigender Koran {e2}"],
+               tags=["#Koran", "#Koranrezitation", "#IslamischeErinnerung"], ytags=["Koranrezitation", "Koran hören", "schöner Koran"]),
+    "ru": dict(surah="Сура {lat} ({ar})", v_range="Аяты {a}–{b}", v_one="Аят {a}", full="полностью", part="Часть {p} из {n}",
+               rec="Чтение: {sh}", sh="шейх {name}", meccan="Мекканская", medinan="Мединская", info="{kind} сура • {n} аятов",
+               text_hdr="Аяты (арабский текст):", nxt="Далее, иншаллах: {nx}", cont="Продолжение аята {a} (часть {p} из {n})",
+               prog="Выпуск {ep} — Хатм {cy} — прочитано {pct}% Корана", cta="Подписывайтесь, чтобы слушать продолжение каждый день.",
+               cta_ch="Подписывайтесь на {ch} — продолжение каждый день.", dec=",",
+               seo="{S} {W}. {REC} — спокойное и проникновенное чтение Корана в высоком качестве",
+               titles=["{S} | {W} | {REC} {e1}", "Красивое чтение Корана — {S} ({W}) — {SH}", "{SH} | {S} ({W}) | Успокаивающий Коран {e2}"],
+               tags=["#Коран", "#ЧтениеКорана", "#Ислам"], ytags=["чтение Корана", "красивое чтение Корана", "Коран слушать"]),
+}
+LANG_DEFAULT_ORDER = "ar,en,fr,es,tr,id,ur,de,ru"
+
+
+def _pick_lang(done):
+    """لغة العنوان والوصف لهذا الفيديو: تتناوب بحسب رقم الحلقة (META_LANGS لتحديد القائمة، مثل ar أو ar,en)."""
+    raw = os.environ.get("META_LANGS", "").strip() or LANG_DEFAULT_ORDER
+    langs = [c.strip() for c in raw.split(",") if c.strip() == "ar" or c.strip() in LANG] or ["ar"]
+    return langs[(max(done, 1) - 1) % len(langs)]
+
+
+def _metadata_i18n(lang, sn, splain, rev, count, first, last, long_part, part, nparts, items, rkey, rname, done, cycle,
+                   nxt_surah, nxt_ayah):
+    P = LANG[lang]
+    em = (lambda e: e) if os.environ.get("TITLE_EMOJI", "on").strip().lower() != "off" else (lambda e: "")
+    channel = os.environ.get("CHANNEL_NAME", "").strip()
+    lat_name, lat_tag = RECITER_LAT.get(rkey, ("", ""))
+    name = rname if (lang == "ur" or not lat_name) else lat_name          # الأردية بالعربية؛ غيرها بالحروف اللاتينية
+    sheikh = P["sh"].format(name=name) if rkey in RECITERS else name
+    lat = SURAH_LAT[sn - 1] if 1 <= sn <= 114 else splain
+    S = P["surah"].format(lat=lat, ar=f"سورة {splain}", ars=splain)       # اسم السورة بالعربية يظهر دائمًا
+    full = (not long_part) and first == 1 and last == count
+    if long_part:
+        W = f"{P['v_one'].format(a=first)} — {P['part'].format(p=part + 1, n=nparts)}"
+    elif full:
+        W = P["full"]
+    elif first == last:
+        W = P["v_one"].format(a=first)
+    else:
+        W = P["v_range"].format(a=first, b=last)
+    REC = P["rec"].format(sh=sheikh)
+    famous = next((FAMOUS[(sn, a)] for a in range(first, last + 1) if (sn, a) in FAMOUS), "")
+
+    fields = dict(S=S, W=W, SH=sheikh, REC=REC, e1=em("🎧"), e2=em("🤍"))
+    variants = [t.format(**fields).replace("  ", " ").strip() for t in P["titles"]]
+    title = variants[((max(done, 1) - 1) // len(_lang_list())) % len(variants)]
+    if famous:
+        fl = FAMOUS_LAT.get(famous, "")
+        title = f"{(fl + ' (' + famous + ')') if fl else famous} | {title}"
+    title = _cut(title, 98)
+
+    words = (items[0][1] if items else "").split()
+    snippet = " ".join(words[:11]) + (" …" if len(words) > 11 else "")
+    hook = f"﴿ {snippet} ﴾" if snippet else ""                            # مقتطف الآية بالعربية دائمًا
+    plain = _body(items)                                                   # نص الآيات بالعربية دائمًا
+    if len(plain) > 3000:
+        plain = plain[:3000].rsplit("﴾", 1)[0] + "﴾ …"
+
+    kind = {"Meccan": P["meccan"], "Medinan": P["medinan"]}.get(rev, "")
+    info = P["info"].format(kind=kind, n=count) if kind else ""
+    g = _global_ayah(nxt_surah, nxt_ayah)
+    pct = ""
+    if g:
+        pct = f"{(g - 1) * 100 / 6236:.1f}".replace(".", P["dec"])
+    nxt = ""
+    if 1 <= nxt_surah <= 114:
+        nx = f"{SURAH_LAT[nxt_surah - 1]} ({SURAH_NAMES[nxt_surah - 1]}) — {P['v_one'].format(a=nxt_ayah)}"
+        if long_part and part + 1 < nparts:
+            nx = P["cont"].format(a=first, p=part + 2, n=nparts)
+        nxt = P["nxt"].format(nx=nx)
+
+    su = splain.replace(" ", "_")
+    rtag_lat = f"#{lat_tag}" if lat_tag else "#" + rname.replace(" ", "_")
+    tags_h = P["tags"][:3] + ["#القرآن_الكريم", f"#سورة_{su}", rtag_lat, "#Quran", "#shorts"]
+    if famous:
+        tags_h.insert(3, "#" + famous.replace(" ", "_"))
+    tags_h = list(dict.fromkeys(tags_h))[:12]
+    cap_h = [h for h in tags_h if h != "#shorts"][:8] + ["#reels"]
+
+    lines = [P["seo"].format(**fields), hook, "",
+             f"{em('📖 ')}{S} — {W}", f"{em('🎙️ ')}{REC}"]
+    if info:
+        lines.append(f"{em('🕌 ')}{info}")
+    lines += ["", P["text_hdr"], plain, ""]
+    if nxt:
+        lines.append(f"{em('⏭️ ')}{nxt}")
+    prog = P["prog"].format(ep=done, cy=cycle, pct=pct or "—")
+    cta = P["cta_ch"].format(ch=channel) if channel else P["cta"]
+    lines += [f"{em('📈 ')}{prog}", f"{em('🔔 ')}{cta}", "", " ".join(tags_h)]
+    desc = "\n".join(l for i, l in enumerate(lines) if l or (i and lines[i - 1]))[:4900]
+
+    cap_lines = [hook, f"{em('📖 ')}{S} | {W}", f"{em('🎙️ ')}{REC}", f"{em('🔔 ')}{cta}", "", " ".join(cap_h)]
+    caption = "\n".join(l for i, l in enumerate(cap_lines) if l or (i and cap_lines[i - 1]))
+
+    tags = ["قرآن", "القرآن الكريم", "تلاوة", "quran", "quran recitation", "shorts", f"سورة {splain}", splain, lat]
+    tags += P["ytags"] + [name, lat_name, f"{lat_name} quran" if lat_name else ""]
+    if famous:
+        tags += [famous, FAMOUS_LAT.get(famous, "")]
+    out, total = [], 0
+    for t in dict.fromkeys(x for x in tags if x):
+        if total + len(t) + 3 > 470:
+            break
+        out.append(t)
+        total += len(t) + 3
+    return title, desc, caption, out
+
+
+def _lang_list():
+    raw = os.environ.get("META_LANGS", "").strip() or LANG_DEFAULT_ORDER
+    return [c.strip() for c in raw.split(",") if c.strip() == "ar" or c.strip() in LANG] or ["ar"]
+
+
+
 def _metadata(sn, splain, rev, count, first, last, long_part, part, nparts, items, rkey, rname, done, cycle,
-              nxt_surah, nxt_ayah):
+              nxt_surah, nxt_ayah, lang=None):
+    lang = lang or _pick_lang(done)
+    os.environ["LAST_META_LANG"] = lang                  # يقرؤها publish.py لضبط لغة الفيديو على يوتيوب
+    if lang != "ar":
+        return _metadata_i18n(lang, sn, splain, rev, count, first, last, long_part, part, nparts, items, rkey, rname,
+                              done, cycle, nxt_surah, nxt_ayah)
     emoji = os.environ.get("TITLE_EMOJI", "on").strip().lower() != "off"
     em = (lambda e: e) if emoji else (lambda e: "")
     channel = os.environ.get("CHANNEL_NAME", "").strip()
@@ -1012,7 +1212,7 @@ def _metadata(sn, splain, rev, count, first, last, long_part, part, nparts, item
         f"{sheikh} | {subj} | راحة وسكينة {em('🤍')}",
         f"قرآن كريم | {subj} بصوت {sheikh}",
     ]
-    title = _cut(variants[done % len(variants)].replace("  ", " ").strip(), 98)
+    title = _cut(variants[((max(done, 1) - 1) // len(_lang_list())) % len(variants)].replace("  ", " ").strip(), 98)
 
     # ---- مقتطف الافتتاح من الآية الأولى
     words = (items[0][1] if items else "").split()
@@ -1110,12 +1310,20 @@ def build(st, slot, posts_dir):
     while a <= count:
         mp3 = _download(folder, sn, a, tmp, _mirror_url(rkey, sn, a))
         dur = _dur(mp3)
-        if total + dur > MAX_AUDIO:
-            if not group:                      # آية وحدها أطول من الحد: تُقسَّم إلى أجزاء
-                long_part = (a, mp3, dur)
-            break
+        if total + dur + PAD_PER_AYAH > MAX_AUDIO:
+            if not group:                      # آية وحدها أطول من الحد
+                if LONG_AYAH == "split":
+                    long_part = (a, mp3, dur)
+                else:                          # لا نقطع الآية: تُتخطّى وتُسجَّل، ويبدأ الفيديو من الآية التي بعدها
+                    cur["skipped"] += 1
+                    cur["skipped_list"].append(f"{sn}:{a}")
+                    print(f"⏭️  تخطّي {sn}:{a} ({dur:.1f}ث أطول من {MAX_AUDIO:.0f}ث) — لا تُقطع الآية")
+                    cur.pop("part", None)
+                    cur["surah"], cur["ayah"], cur["cycle"] = _advance(cur, a + 1, count)
+                    return build(st, slot, posts_dir)
+            break                              # الآية التالية لا تتسع: تنتقل كاملةً إلى الفيديو الموالي
         group.append((a, mp3, dur))
-        total += dur
+        total += dur + PAD_PER_AYAH
         a += 1
 
     part = nparts = None
