@@ -118,6 +118,11 @@ jobs:
           MARKER: ${{ vars.MARKER }}
           # الخط والعناوين: TEXT_WEIGHT=regular|medium|bold (الافتراضي medium) | BANNER=off يلغي لوحة اسم السورة
           # BACKDROP: none (الافتراضي) = الفيديو وحده خلف الكتابة | glass = زجاج ضبابي أسود خلف اللوحة
+          # مدة الفيديو: MAX_SECONDS أقصى مدة صوت (الافتراضي 58 ليبقى الفيديو تحت 59ث) | LONG_AYAH=skip (افتراضي: آية أطول من الحد تُتخطّى ولا تُقطع) أو split
+          MAX_SECONDS: ${{ vars.MAX_SECONDS }}
+          LONG_AYAH: ${{ vars.LONG_AYAH }}
+          # لغات العنوان والوصف (تتناوب بين الفيديوهات؛ الآيات بالعربية دائمًا): مثال META_LANGS=ar,en,fr  (الافتراضي ar,en,fr,es,tr,id,ur,de,ru)
+          META_LANGS: ${{ vars.META_LANGS }}
           BACKDROP: ${{ vars.BACKDROP }}
           # PANEL_BORDER=off: بلا الحد الذهبي الرفيع حول الكتابة | FOCUS=off: بلا تخفيت الآيات غير الجارية | META_LINE=off: بلا سطر «مكية • عدد الآيات»
           PANEL_BORDER: ${{ vars.PANEL_BORDER }}
